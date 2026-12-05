@@ -37,6 +37,16 @@ Apply this undo? [y/N] y
 Done.
 ```
 
+## Install
+
+```
+npm install -g agent-ctrlz     # or use npx agent-ctrlz <command> each time
+agent-ctrlz install            # adds the hooks to ~/.claude/settings.json
+agent-ctrlz status             # check that they are active
+```
+
+Start a new Claude Code session afterwards. `agent-ctrlz uninstall` removes the hooks and leaves your other settings alone.
+
 ## What it covers
 
 | Lost by the agent | `/rewind` in Claude Code | agent-ctrlz |
