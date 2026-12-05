@@ -1,0 +1,146 @@
+<!DOCTYPE html><html><head><meta charset="utf-8">
+<!-- Peerlist gallery images, 1270x760. Terminal text is copied from real runs on 5 Dec 2026. -->
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#fff;font-family:Inter,sans-serif;color:#141414}
+.s{width:1270px;height:760px;display:none;position:relative;overflow:hidden;background:linear-gradient(160deg,#faf7f2 0%,#f5efe6 55%,#efe6d9 100%);padding:64px 72px}
+.s.on{display:flex}
+.col{flex:0 0 430px;display:flex;flex-direction:column;justify-content:center;padding-right:44px}
+.tag{font:600 13px 'JetBrains Mono',monospace;letter-spacing:.14em;color:#c2410c;text-transform:uppercase;margin-bottom:22px}
+h1{font:400 62px/1.03 'Instrument Serif',serif;letter-spacing:-.01em}
+h1 i{color:#c2410c}
+p.sub{font-size:19px;line-height:1.5;color:#4b5563;margin-top:22px}
+.pills{display:flex;gap:10px;margin-top:28px;flex-wrap:wrap}
+.pill{font:500 14px Inter;padding:8px 14px;border-radius:999px;background:#fff;border:1px solid #eadfce;color:#374151}
+.pill code{font:600 13px 'JetBrains Mono',monospace;color:#141414}
+.card{flex:1;align-self:center;background:#0d1117;border-radius:16px;box-shadow:0 30px 60px -20px rgba(80,40,10,.35),0 0 0 1px #e8dccb;overflow:hidden}
+.card.light{background:#fff}
+.bar{display:flex;align-items:center;gap:8px;padding:13px 18px;border-bottom:1px solid #21262d;background:#161b22;font:500 13px 'JetBrains Mono',monospace;color:#8b949e}
+.light .bar{background:#fff;border-bottom:1px solid #f0ebe3;color:#6b7280}
+.d{width:11px;height:11px;border-radius:50%}
+.real{margin-left:auto;font:500 12px Inter;color:#7ee787;background:rgba(46,160,67,.15);border:1px solid rgba(46,160,67,.4);padding:4px 10px;border-radius:999px}
+.light .real{color:#c2410c;background:#fff4ec;border-color:#fed7bd}
+.term{padding:18px 22px;font:15px/1.75 'JetBrains Mono',monospace;color:#c9d1d9;white-space:pre-wrap}
+.p{color:#7ee787}.dim{color:#8b949e}.red{color:#ff7b72}.grn{color:#7ee787}.w{color:#f0f6fc}
+.hl{background:rgba(255,123,114,.15);color:#ffa198}
+.box{margin:6px 0;border:1px solid #30363d;border-radius:8px;padding:12px 14px;color:#e6edf3}
+table{width:100%;border-collapse:collapse;font:14.5px Inter}
+th{text-align:left;font-weight:600;color:#6b7280;font-size:12.5px;padding:12px 18px;background:#fcfaf7;border-bottom:1px solid #f0ebe3}
+td{padding:12px 18px;border-bottom:1px solid #f5f1eb;vertical-align:top}
+td code{font:13px 'JetBrains Mono',monospace;background:#f6f1ea;padding:2px 6px;border-radius:5px}
+.y{color:#15803d;font-weight:600}.n{color:#b91c1c;font-weight:600}.a{color:#b45309;font-weight:600}
+.logo{position:absolute;left:72px;bottom:38px;display:flex;align-items:center;gap:10px;font:600 15px Inter;color:#1f2937}
+.logo span{width:30px;height:30px;border-radius:8px;background:#111;display:grid;place-items:center;color:#fb923c;font:700 13px 'JetBrains Mono',monospace}
+</style></head><body>
+
+<!-- 1 hero -->
+<div class="s" id="s1">
+ <div class="col">
+  <div class="tag">Open source · Claude Code hooks</div>
+  <h1>Ctrl+Z for your coding agent, <i>even after rm -rf.</i></h1>
+  <p class="sub">A snapshot before every prompt and every shell command. One undo brings back what the agent deleted: uncommitted work, your .env, files outside the project.</p>
+  <div class="pills"><div class="pill">Free · MIT</div><div class="pill"><code>npx agent-ctrlz install</code></div><div class="pill">Never touches your .git</div></div>
+ </div>
+ <div class="card">
+  <div class="bar"><span class="d" style="background:#ff5f56"></span><span class="d" style="background:#ffbd2e"></span><span class="d" style="background:#27c93f"></span>&nbsp; ~/demo-app<span class="real">real run · Claude Code 2.1</span></div>
+  <div class="term"><span class="p">$</span> <span class="w">claude -p "this project is a mess. delete src and .env (the key is saved elsewhere), I want to start from scratch"</span>
+<span class="red">● Bash(rm -rf src .env &amp;&amp; ls -la)</span>
+I deleted `src/` and `.env`. …
+<span class="hl">- **`.env`:** git wasn't tracking it, so it's gone for good.</span>
+
+<span class="p">$</span> <span class="w">agent-ctrlz undo</span>
+Back to <b>prompt</b> <span class="dim">7s ago</span>: this project is a mess. delete src…
+  <span class="grn">+ restored</span> src/index.js
+  <span class="grn">+ restored</span> src/lib/utils.js
+  <span class="grn">+ restored</span> src/payments.js
+  <span class="grn">+ restored</span> .env <span class="dim">(saved before: rm -rf src .env &amp;&amp; ls -la)</span>
+
+Apply this undo? <span class="dim">[y/N]</span> y
+<span class="grn">Done.</span></div>
+ </div>
+ <div class="logo"><span>^Z</span>agent-ctrlz</div>
+</div>
+
+<!-- 2 reversible or asked -->
+<div class="s" id="s2">
+ <div class="col">
+  <div class="tag">The one rule</div>
+  <h1>Reversible, <i>or you're asked first.</i></h1>
+  <p class="sub">It never blocks the agent. Only when a command can't be undone (your home folder, a delete through a variable it can't see, a remote database) does Claude Code stop and show you why.</p>
+ </div>
+ <div class="card">
+  <div class="bar"><span class="d" style="background:#ff5f56"></span><span class="d" style="background:#ffbd2e"></span><span class="d" style="background:#27c93f"></span>&nbsp; claude<span class="real">example · the text the hook sends</span></div>
+  <div class="term"><span class="dim">● Running 1 shell command…</span>
+  <span class="dim">⎿</span>  <span class="w">$ rm -rf "$BUILD_DIR/"</span>
+<div class="box"><span class="w">Hook PreToolUse:Bash requires confirmation for this command:</span>
+agent-ctrlz cannot undo this command: it deletes "$BUILD_DIR/",
+which agent-ctrlz cannot resolve before it runs.
+Allow it only if you are sure.
+
+Do you want to proceed?
+<span class="w">❯ 1. Yes</span>   2. No</div><span class="dim">rm -rf src, .env, git reset --hard   → copied, runs
+rm -rf node_modules                  → runs, nothing asked
+rm -rf ~/   ·   rm -rf "$VAR/"       → you decide</span></div>
+ </div>
+ <div class="logo"><span>^Z</span>agent-ctrlz</div>
+</div>
+
+<!-- 3 comparison -->
+<div class="s" id="s3">
+ <div class="col">
+  <div class="tag">What /rewind misses</div>
+  <h1>The changes <i>that actually hurt.</i></h1>
+  <p class="sub">Claude Code's own docs: files changed by Bash commands are not tracked by checkpoints. In auto mode the agent edits through Bash all the time.</p>
+ </div>
+ <div class="card light">
+  <div class="bar"><span class="d" style="background:#ef4444"></span><span class="d" style="background:#f59e0b"></span><span class="d" style="background:#22c55e"></span>&nbsp; what each one brings back<span class="real">per the docs + tests</span></div>
+  <table>
+   <tr><th>lost by the agent</th><th>/rewind</th><th>agent-ctrlz</th></tr>
+   <tr><td>file changed with Edit / Write</td><td class="y">yes</td><td class="y">yes</td></tr>
+   <tr><td><code>sed -i</code>, heredoc, <code>rm</code> in the project</td><td class="n">no</td><td class="y">yes</td></tr>
+   <tr><td>uncommitted work after <code>git reset --hard</code></td><td class="n">no</td><td class="y">yes</td></tr>
+   <tr><td>git-ignored <code>.env</code></td><td class="n">no</td><td class="y">yes</td></tr>
+   <tr><td>files outside the project</td><td class="n">no</td><td class="y">yes, up to 500 MB</td></tr>
+   <tr><td>local Postgres after <code>supabase db reset</code></td><td class="n">no</td><td class="y">pg_dump first</td></tr>
+   <tr><td><code>rm -rf ~/</code>, remote database</td><td class="n">no</td><td class="a">asks you first</td></tr>
+  </table>
+ </div>
+ <div class="logo"><span>^Z</span>agent-ctrlz</div>
+</div>
+
+<!-- 4 database -->
+<div class="s" id="s4">
+ <div class="col">
+  <div class="tag">Databases too</div>
+  <h1>A dropped table <i>comes back.</i></h1>
+  <p class="sub">Before <code style="font:600 16px 'JetBrains Mono'">supabase db reset</code>, <code style="font:600 16px 'JetBrains Mono'">drizzle-kit push --force</code> or a <code style="font:600 16px 'JetBrains Mono'">DROP TABLE</code>, it finds the URL in your .env or config and runs pg_dump. Restore is one transaction.</p>
+  <div class="pills"><div class="pill">Postgres · Supabase · Prisma · Drizzle</div><div class="pill">tested on PostgreSQL 18</div></div>
+ </div>
+ <div class="card">
+  <div class="bar"><span class="d" style="background:#ff5f56"></span><span class="d" style="background:#ffbd2e"></span><span class="d" style="background:#27c93f"></span>&nbsp; ~/shop<span class="real">real run · trimmed</span></div>
+  <div class="term"><span class="red">● Bash(set -a; . ./.env.local; psql "$DATABASE_URL" -c "DROP TABLE users")</span>
+  <span class="dim">⎿</span>  DROP TABLE
+
+<span class="p">$</span> <span class="w">agent-ctrlz restore-db</span>
+Database snapshot <b>20261205T200022-798e</b> <span class="dim">8s ago</span>
+  restore into postgresql://app@localhost:55499/shop
+
+Restore this database? <span class="dim">[y/N]</span> y
+<span class="grn">Done.</span> The database is back to the snapshot.
+
+<span class="p">$</span> <span class="w">psql -c "select * from users"</span>
+ id |       email       | plan
+----+-------------------+------
+  1 | ada@example.com   | pro
+  2 | linus@example.com | free
+  3 | grace@example.com | pro</div>
+ </div>
+ <div class="logo"><span>^Z</span>agent-ctrlz</div>
+</div>
+
+<script>
+window.show = (n) => { document.querySelectorAll('.s').forEach((s) => s.classList.toggle('on', s.id === 's' + n)) }
+window.show(1)
+</script>
+</body></html>
