@@ -9,7 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const VERSION = '0.3.0'
+const VERSION = '0.4.0'
 const HOME = os.homedir()
 const BASE = process.env.AGENT_CTRLZ_HOME || path.join(HOME, '.agent-ctrlz')
 const MAX_FILE = Number(process.env.AGENT_CTRLZ_MAX_FILE_MB || 10) * 1024 * 1024
@@ -535,6 +535,22 @@ function insideSnapshot(root, p) {
   return r.status !== 0
 }
 
+// A delete written inside a script (python -c "shutil.rmtree(...)", node -e "fs.rmSync(...)") can't be parsed.
+// The project snapshot still covers normal files; git-ignored files (.env, local config) are copied here first.
+const SCRIPT_DELETE = /\b(shutil\.rmtree|os\.(remove|unlink|rmdir|removedirs)|\.unlink\(|\.rmdir\(|\.rmtree\(|send2trash|fs\.(promises\.)?(rm|rmSync|unlink|unlinkSync|rmdir|rmdirSync)|rimraf|FileUtils\.rm|Remove-Item|File\.delete|unlink\s*\()/
+
+function ignoredPaths(root) {
+  const st = store(root)
+  if (!fs.existsSync(st.gitDir)) return []
+  const r = git(st, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'], { allowFail: true })
+  if (r.status !== 0) return []
+  return r.stdout.split('\0').filter(Boolean)
+    .filter((rel) => !rel.split('/').some((seg) => REGEN.has(seg)))
+    .map((rel) => path.join(root, rel.replace(/\/$/, '')))
+    .filter((p) => { try { const s = fs.lstatSync(p); return s.isDirectory() || s.size <= MAX_FILE } catch { return false } })
+    .slice(0, 2000)
+}
+
 function trashCopy({ paths, reasons, cmd, cwd, session, root }) {
   const items = []
   let budget = MAX_TRASH
@@ -583,7 +599,7 @@ function readStdin() {
   try { return fs.readFileSync(0, 'utf8') } catch { return '' }
 }
 
-function hook(kind) {
+function hook(kind, agent = 'claude') {
   const errLog = path.join(BASE, 'errors.log')
   try {
     const input = JSON.parse(readStdin() || '{}')
@@ -604,15 +620,23 @@ function hook(kind) {
         // databases first: a snapshot that works makes the command reversible
         const dbWhy = t.db.map((d) => (d.kind === 'other' ? { why: `${d.what}, and agent-ctrlz can only snapshot Postgres` } : pgDump(d, root, cmd, session))).filter((r) => r.why).map((r) => r.why)
         const why = GUARD ? [...dbWhy, ...irreversible(t, root)] : []
+        if (root && SCRIPT_DELETE.test(cmd)) {
+          const extra = ignoredPaths(root).filter((p) => !t.paths.includes(p))
+          if (extra.length) { t.paths.push(...extra); t.reasons.push('script delete: git-ignored files copied first') }
+        }
         if (t.paths.length) trashCopy({ ...t, paths: t.paths.filter((p) => !why.some((w) => w.startsWith(`${p} is `))), cmd, cwd, session, root })
         if (why.length) {
           // the one case where we step in: let the user decide, with the reason in front of them
-          const reason = `agent-ctrlz cannot undo this command: ${why.join('; ')}. Allow it only if you are sure.`
-          process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: reason } }))
-          appendGuard({ time: new Date().toISOString(), cwd, command: cmd, why, session })
+          // Codex does not support "ask" from a hook yet (it would run the command), so there we block and say why
+          const reason = agent === 'codex'
+            ? `agent-ctrlz blocked this command because it cannot undo it: ${why.join('; ')}. Tell the user what you wanted to run and why; if they are sure, they can run it themselves.`
+            : `agent-ctrlz cannot undo this command: ${why.join('; ')}. Allow it only if you are sure.`
+          process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: agent === 'codex' ? 'deny' : 'ask', permissionDecisionReason: reason } }))
+          appendGuard({ time: new Date().toISOString(), cwd, command: cmd, why, session, agent, decision: agent === 'codex' ? 'blocked' : 'asked' })
         }
       } else if (root) {
-        snapshot(root, { event: tool.toLowerCase(), label: `${tool} ${ti.file_path || ti.notebook_path || ''}`, session })
+        const file = ti.file_path || ti.notebook_path || (tool === 'apply_patch' ? (String(ti.command || '').match(/^\*\*\* (?:Update|Add|Delete) File: (.+)$/m)?.[1] || '') : '')
+        snapshot(root, { event: tool.toLowerCase(), label: `${tool} ${file}`.trim(), session })
       }
     }
   } catch (e) {
@@ -846,8 +870,21 @@ function cmdSnap(args) {
 
 const HOOK_MARK = 'agent-ctrlz'
 
-function settingsPath(args) {
-  return args.includes('--project') ? path.join(process.cwd(), '.claude', 'settings.json') : path.join(HOME, '.claude', 'settings.json')
+const AGENTS = {
+  claude: { name: 'Claude Code', dir: '.claude', file: 'settings.json', home: () => path.join(HOME, '.claude'), pre: 'Bash|Write|Edit|MultiEdit|NotebookEdit' },
+  codex: { name: 'Codex', dir: '.codex', file: 'hooks.json', home: () => process.env.CODEX_HOME || path.join(HOME, '.codex'), pre: 'Bash|apply_patch' },
+}
+
+function agentOf(args) {
+  const a = args.find((x) => !x.startsWith('-')) || 'claude'
+  const key = a === 'claude-code' ? 'claude' : a
+  if (!AGENTS[key]) die(`unknown agent "${a}". Use: agent-ctrlz install [claude|codex]`)
+  return key
+}
+
+function settingsPath(args, agent = 'claude') {
+  const A = AGENTS[agent]
+  return args.includes('--project') ? path.join(process.cwd(), A.dir, A.file) : path.join(A.home(), A.file)
 }
 
 function selfCopy() {
@@ -858,26 +895,27 @@ function selfCopy() {
 }
 
 function cmdInstall(args) {
-  const agent = args.find((a) => !a.startsWith('-')) || 'claude'
-  if (agent !== 'claude') die(`only "claude" (Claude Code) is supported in v${VERSION}. Codex support is planned.`)
-  const file = settingsPath(args)
+  const agent = agentOf(args)
+  const A = AGENTS[agent]
+  const file = settingsPath(args, agent)
   const settings = readJSON(file, {})
   const bin = selfCopy()
-  const run = (k) => `"${process.execPath}" "${bin}" hook ${k}`
+  const run = (k) => `"${process.execPath}" "${bin}" hook ${k}${agent === 'codex' ? ' --codex' : ''}`
   settings.hooks ||= {}
   const strip = (arr) => (arr || []).map((g) => ({ ...g, hooks: (g.hooks || []).filter((h) => !String(h.command || '').includes(HOOK_MARK)) })).filter((g) => g.hooks.length)
   settings.hooks.UserPromptSubmit = [...strip(settings.hooks.UserPromptSubmit), { hooks: [{ type: 'command', command: run('prompt'), timeout: 30 }] }]
-  settings.hooks.PreToolUse = [...strip(settings.hooks.PreToolUse), { matcher: 'Bash|Write|Edit|MultiEdit|NotebookEdit', hooks: [{ type: 'command', command: run('pre'), timeout: 30 }] }]
+  settings.hooks.PreToolUse = [...strip(settings.hooks.PreToolUse), { matcher: A.pre, hooks: [{ type: 'command', command: run('pre'), timeout: 30 }] }]
   fs.mkdirSync(path.dirname(file), { recursive: true })
   if (fs.existsSync(file)) fs.copyFileSync(file, file + '.agent-ctrlz.bak')
   fs.writeFileSync(file, JSON.stringify(settings, null, 2) + '\n')
-  console.log(green('Installed') + ` for Claude Code in ${file}`)
+  console.log(green('Installed') + ` for ${A.name} in ${file}`)
   console.log(dim(`Hooks run ${bin}. Snapshots go to ${BASE}.`))
-  console.log(`Start a new Claude Code session, then use ${bold('agent-ctrlz list')} / ${bold('undo')} in your project.`)
+  if (agent === 'codex') console.log(yellow('Codex skips new hooks until you trust them: start codex, type /hooks and trust the two agent-ctrlz hooks.'))
+  console.log(`Start a new ${A.name} session, then use ${bold('agent-ctrlz list')} / ${bold('undo')} in your project.`)
 }
 
 function cmdUninstall(args) {
-  const file = settingsPath(args)
+  const file = settingsPath(args, agentOf(args))
   const settings = readJSON(file, null)
   if (!settings?.hooks) die(`no hooks in ${file}`)
   for (const k of Object.keys(settings.hooks)) {
@@ -894,9 +932,10 @@ function cmdStatus() {
   const ok = (b) => (b ? green('✓') : red('✗'))
   console.log(`${bold('agent-ctrlz')} ${VERSION}  ${dim(BASE)}`)
   console.log(`  asking before irreversible commands: ${GUARD ? green('on') : yellow('off (AGENT_CTRLZ_GUARD=0)')}   keeping: ${KEEP_DAYS} days`)
-  console.log(bold('\nClaude Code hooks'))
   let any = false
-  for (const [where, file] of [['user', path.join(HOME, '.claude', 'settings.json')], ['project', path.join(process.cwd(), '.claude', 'settings.json')]]) {
+  for (const [agent, A] of Object.entries(AGENTS)) {
+  console.log(bold(`\n${A.name} hooks`))
+  for (const [where, file] of [['user', settingsPath([], agent)], ['project', settingsPath(['--project'], agent)]]) {
     const st = readJSON(file, null)
     const cmds = Object.entries(st?.hooks || {}).flatMap(([ev, gs]) => gs.flatMap((g) => (g.hooks || []).map((h) => [ev, String(h.command || '')]))).filter(([, c]) => c.includes(HOOK_MARK))
     if (!cmds.length) { console.log(`  ${dim('-')} ${where}: ${dim('not installed')} ${dim(file)}`); continue }
@@ -905,14 +944,16 @@ function cmdStatus() {
     const events = [...new Set(cmds.map(([ev]) => ev))]
     const good = bin && fs.existsSync(bin) && events.includes('UserPromptSubmit') && events.includes('PreToolUse')
     console.log(`  ${ok(good)} ${where}: ${events.join(' + ')} ${dim(file)}`)
-    if (bin && !fs.existsSync(bin)) console.log(red(`    hook script missing: ${bin}. Run "agent-ctrlz install" again.`))
+    if (bin && !fs.existsSync(bin)) console.log(red(`    hook script missing: ${bin}. Run "agent-ctrlz install${agent === 'codex' ? ' codex' : ''}" again.`))
+    if (good && agent === 'codex') console.log(dim('    Codex runs them only after you trust them in /hooks'))
   }
-  if (!any) console.log(yellow('  Not installed. Run "agent-ctrlz install".'))
+  }
+  if (!any) console.log(yellow('\n  Not installed. Run "agent-ctrlz install" (Claude Code) or "agent-ctrlz install codex".'))
   const root = projectRoot(process.cwd())
   const st = store(root)
   const log = readLog(st)
   console.log(bold('\nThis project') + dim(`  ${root}`))
-  if (!log.length) console.log(dim('  no snapshots yet: start a Claude Code session here and send a prompt'))
+  if (!log.length) console.log(dim('  no snapshots yet: start a Claude Code or Codex session here and send a prompt'))
   else console.log(`  ${log.length} snapshots, last ${ago(log[log.length - 1].time)}, ${fmtBytes(dirSize(st.dir))} on disk`)
   const trash = listTrash()
   console.log(bold('\nSaved before shell deletes') + `  ${trash.length} ${dim('(' + fmtBytes(dirSize(path.join(BASE, 'trash'))) + ')')}`)
@@ -941,7 +982,7 @@ function cmdGc(args) {
 function help() {
   console.log(`${bold('agent-ctrlz')} ${VERSION}: undo for coding agents, including what they delete through the shell
 
-  ${bold('agent-ctrlz install')} [--project]   add hooks to Claude Code (user settings, or this project's)
+  ${bold('agent-ctrlz install')} [codex] [--project]  add hooks to Claude Code, or to Codex (user settings, or this project's)
   ${bold('agent-ctrlz list')} [--all]          snapshots of this project + copies saved before shell deletes
   ${bold('agent-ctrlz undo')}                  go back to the last snapshot that differs from your files now
   ${bold('agent-ctrlz undo --turn')}           go back to the start of the agent's last turn
@@ -953,7 +994,7 @@ function help() {
   ${bold('agent-ctrlz snap')} [label]          take a snapshot by hand
   ${bold('agent-ctrlz status')}                are the hooks working? disk use, errors
   ${bold('agent-ctrlz gc')} [--days n]         remove snapshots and saved deletes older than n days (default ${KEEP_DAYS}, also runs daily)
-  ${bold('agent-ctrlz uninstall')} [--project]
+  ${bold('agent-ctrlz uninstall')} [codex] [--project]
 
   undo and redo show what will change and ask before applying. --yes skips the question, --dry-run only shows.`)
 }
@@ -965,7 +1006,7 @@ if (isMain) {
   const [cmd, ...args] = process.argv.slice(2)
   try {
     switch (cmd) {
-      case 'hook': hook(args[0]); break
+      case 'hook': hook(args[0], args.includes('--codex') ? 'codex' : 'claude'); break
       case 'install': cmdInstall(args); break
       case 'uninstall': cmdUninstall(args); break
       case 'list': case 'ls': case 'log': cmdList(args); break

@@ -1,0 +1,16 @@
+<!doctype html><html><head><meta charset="utf-8"><link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+<style>*{margin:0;box-sizing:border-box}body{width:1000px;height:420px;overflow:hidden}
+#c{width:1000px;height:420px;background:linear-gradient(160deg,#faf7f2,#efe6d9);display:flex;align-items:center;gap:40px;padding:0 56px}
+.l{flex:1}.t{font:600 12px 'JetBrains Mono';letter-spacing:.14em;color:#c2410c;margin-bottom:16px}
+h1{font:400 50px/1.05 'Instrument Serif',serif;color:#141414}h1 i{color:#c2410c}
+.term{flex:0 0 400px;background:#0d1117;border-radius:12px;padding:18px 20px;font:13px/1.7 'JetBrains Mono';color:#c9d1d9;white-space:pre;box-shadow:0 24px 48px -16px rgba(80,40,10,.35)}
+.p{color:#7ee787}.r{color:#ff7b72}.g{color:#7ee787}.w{color:#f0f6fc}.d{color:#8b949e}</style></head>
+<body><div id="c"><div class="l"><div class="t">CLAUDE CODE · OPEN SOURCE</div><h1>/rewind doesn't track Bash. <i>Here's what that misses.</i></h1></div>
+<div class="term"><span class="r">● Bash(rm -rf src .env)</span>
+<span class="d">  .env: gone for good.</span>
+
+<span class="p">$</span> <span class="w">agent-ctrlz undo</span>
+  <span class="g">+ restored</span> src/index.js
+  <span class="g">+ restored</span> src/payments.js
+  <span class="g">+ restored</span> .env
+<span class="g">Done.</span></div></div><script>window.show=()=>0</script></body></html>

@@ -1,6 +1,6 @@
 # agent-ctrlz
 
-Undo for coding agents, including what they delete through the shell.
+Undo for coding agents (Claude Code and Codex), including what they delete through the shell.
 
 **Everything the agent does is either reversible, or you are asked first.**
 
@@ -41,11 +41,18 @@ Done.
 
 ```
 npm install -g agent-ctrlz     # or use npx agent-ctrlz <command> each time
-agent-ctrlz install            # adds the hooks to ~/.claude/settings.json
+agent-ctrlz install            # Claude Code: adds the hooks to ~/.claude/settings.json
+agent-ctrlz install codex      # Codex: adds the hooks to ~/.codex/hooks.json
 agent-ctrlz status             # check that they are active
 ```
 
-Start a new Claude Code session afterwards. `agent-ctrlz uninstall` removes the hooks and leaves your other settings alone.
+Start a new session afterwards. **Codex** skips new hooks until you trust them: start `codex`, type `/hooks` and trust the two agent-ctrlz hooks. `agent-ctrlz uninstall [codex]` removes the hooks and leaves your other settings alone.
+
+### Codex
+
+Codex sends the same hook events, so snapshots, copies before deletes, database dumps and `undo` work the same way, including edits made with its `apply_patch` tool. One difference: Codex does not support "ask" from a hook yet (it would run the command anyway). So for the few commands agent-ctrlz cannot make reversible, Codex is **blocked** with the reason instead, and the agent tells you; if you are sure, run it yourself.
+
+In our tests Codex's own guard refused `rm -rf src .env`, and the agent then did the same delete with `python3 -c 'shutil.rmtree(…)'`. agent-ctrlz copies git-ignored files like `.env` before a delete written inside a script, so one undo still brought everything back.
 
 ## What it covers
 
@@ -112,8 +119,8 @@ Settings via environment variables: `AGENT_CTRLZ_GUARD` (1), `AGENT_CTRLZ_KEEP_D
 
 ## Limits
 
-- Claude Code only for now. Codex CLI support is planned; it is not claimed until it is tested.
-- Command parsing is best effort. A deletion hidden inside a script (`python cleanup.py`) is caught by the project snapshot, but not for git-ignored files or paths outside the project.
+- Claude Code and Codex CLI. Codex was tested with `codex exec` (0.174) and hook trust bypassed for the test; the `/hooks` trust step itself is Codex's own.
+- Command parsing is best effort. A delete written in a one-liner (`python3 -c "shutil.rmtree(…)"`, `node -e "fs.rmSync(…)"`) also copies the project's git-ignored files first. A delete hidden inside a script file (`python cleanup.py`) is caught by the project snapshot, but not for git-ignored files or paths outside the project.
 - Snapshots are local and are not a backup of your disk. They do not protect against a command that deletes `~/.agent-ctrlz` itself.
 - Asking was tested in normal and `--allowedTools` sessions and in `claude -p` (where it blocks, since nobody can answer). It was not tested with `--dangerously-skip-permissions`.
 - `install --project` puts the hooks in `.claude/settings.json`, so Claude Code asks you to trust the folder the first time. The default user-level install does not.

@@ -298,3 +298,49 @@ test('without pg_dump the database command is asked, with the reason', () => {
   const r = t.ask('npx drizzle-kit push --force', { PATH: bin })
   assert.match(r.permissionDecisionReason, /pg_dump is not installed/)
 })
+
+test('codex: install writes hooks.json, apply_patch is snapshotted, uninstall keeps other hooks', () => {
+  const t = setup()
+  const codexHome = path.join(t.tmp, 'codex')
+  fs.mkdirSync(codexHome)
+  fs.writeFileSync(path.join(codexHome, 'hooks.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo mine' }] }] } }))
+  const env = { CODEX_HOME: codexHome }
+  const i = t.run(['install', 'codex'], { env })
+  assert.equal(i.status, 0, i.stderr)
+  assert.match(i.stdout, /\/hooks/)
+  const h = JSON.parse(fs.readFileSync(path.join(codexHome, 'hooks.json'), 'utf8')).hooks
+  assert.equal(h.PreToolUse[0].matcher, 'Bash|apply_patch')
+  assert.match(h.PreToolUse[0].hooks[0].command, /hook pre --codex$/)
+  assert.match(h.UserPromptSubmit[0].hooks[0].command, /hook prompt --codex$/)
+  assert.equal(h.Stop[0].hooks[0].command, 'echo mine')
+  // an apply_patch edit is undone like an Edit in Claude Code
+  t.hook('prompt', { prompt: 'edit a' })
+  t.hook('pre', { tool_name: 'apply_patch', tool_input: { command: '*** Begin Patch\n*** Update File: src/a.js\n@@\n-export const a = 1\n+export const a = 9\n*** End Patch' } })
+  fs.writeFileSync(path.join(t.proj, 'src', 'a.js'), 'export const a = 9\n')
+  assert.equal(t.run(['undo']).status, 0)
+  assert.equal(fs.readFileSync(path.join(t.proj, 'src', 'a.js'), 'utf8'), 'export const a = 1\n')
+  assert.match(t.run(['status'], { env }).stdout, /Codex hooks[\s\S]*user: UserPromptSubmit \+ PreToolUse/)
+  assert.equal(t.run(['uninstall', 'codex'], { env }).status, 0)
+  const after = JSON.parse(fs.readFileSync(path.join(codexHome, 'hooks.json'), 'utf8')).hooks
+  assert.deepEqual(Object.keys(after), ['Stop'])
+})
+
+test('codex: what cannot be undone is blocked with the reason (Codex has no "ask" for hooks)', () => {
+  const t = setup()
+  const r = t.run(['hook', 'pre', '--codex'], { input: JSON.stringify({ session_id: 's1', cwd: t.proj, tool_name: 'Bash', tool_input: { command: 'rm -rf "$NOPE_UNSET/zzz"' } }) })
+  assert.equal(r.status, 0, r.stderr)
+  const o = JSON.parse(r.stdout).hookSpecificOutput
+  assert.equal(o.permissionDecision, 'deny')
+  assert.match(o.permissionDecisionReason, /cannot undo it.*NOPE_UNSET/)
+  assert.equal(t.ask('rm -rf src'), null) // reversible: never blocked
+})
+
+test('a delete inside a python/node one-liner still saves git-ignored files', () => {
+  const t = setup()
+  t.hook('prompt', { prompt: 'start over' })
+  t.bash(`python3 -c 'import shutil, os; shutil.rmtree("src"); os.remove(".env")'`)
+  assert.ok(!fs.existsSync(path.join(t.proj, '.env')))
+  assert.equal(t.run(['undo']).status, 0)
+  assert.equal(fs.readFileSync(path.join(t.proj, '.env'), 'utf8'), 'SECRET=hunter2\n')
+  assert.ok(fs.existsSync(path.join(t.proj, 'src', 'a.js')))
+})
