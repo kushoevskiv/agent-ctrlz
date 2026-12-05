@@ -2,6 +2,10 @@
 
 Undo for coding agents, including what they delete through the shell.
 
+![Claude Code deletes src and a git-ignored .env and says the .env is "gone for good"; one agent-ctrlz undo brings everything back](demo/demo.gif)
+
+<sub>A real run: Claude Code 2.1 with <code>claude -p</code>. The agent's own words are quoted as it wrote them. Replayed from the captured output by <a href="demo/demo.html">demo/demo.html</a>.</sub>
+
 Claude Code's `/rewind` restores files the agent changed with its edit tools. Its [documentation](https://code.claude.com/docs/en/checkpointing) says what it does not cover: files changed by Bash commands (`rm`, `mv`, `git reset --hard`, scripts) are not tracked. Those are exactly the changes that hurt.
 
 agent-ctrlz hooks into the agent and takes a snapshot of your project before every prompt and before every shell command or file edit. When a shell command is about to delete or overwrite something, it copies those paths aside first, including git-ignored files like `.env` and paths outside the project. It never blocks the agent.

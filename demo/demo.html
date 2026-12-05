@@ -1,0 +1,79 @@
+<!doctype html>
+<!-- Demo GIF source. Every line below is copied from a real run (Claude Code 2.1, claude -p, stream-json for the tool calls). -->
+<html><head><meta charset="utf-8"><style>
+  html, body { margin: 0; background: #0d1117; }
+  #term { width: 960px; height: 600px; box-sizing: border-box; background: #0d1117; font: 17px/26px 'DejaVu Sans Mono', monospace; color: #c9d1d9; display: flex; flex-direction: column; }
+  #bar { height: 38px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 16px; background: #161b22; border-bottom: 1px solid #21262d; }
+  #bar i { width: 12px; height: 12px; border-radius: 50%; display: block; }
+  #bar span { margin-left: 12px; color: #8b949e; font-size: 14px; }
+  #body { flex: 1; overflow: hidden; padding: 12px 20px; display: flex; flex-direction: column; justify-content: flex-start; }
+  .l { white-space: pre-wrap; word-break: break-word; min-height: 26px; }
+  .p { color: #7ee787; } .cmd { color: #f0f6fc; } .dim { color: #8b949e; } .red { color: #ff7b72; } .grn { color: #7ee787; }
+  .ylw { color: #e3b341; } .hl { background: rgba(255,123,114,.15); color: #ffa198; } .b { font-weight: bold; }
+  .cur { display: inline-block; width: 10px; height: 20px; background: #c9d1d9; vertical-align: -4px; }
+  #cap { position: absolute; right: 18px; top: 7px; font: bold 14px 'DejaVu Sans', sans-serif; color: #f0f6fc; background: #238636; padding: 4px 10px; border-radius: 6px; opacity: 0; }
+</style></head><body>
+<div id="term" style="position:relative">
+  <div id="bar"><i style="background:#ff5f56"></i><i style="background:#ffbd2e"></i><i style="background:#27c93f"></i><span>~/demo-app</span></div>
+  <div id="cap">agent-ctrlz</div>
+  <div id="body"></div>
+</div>
+<script>
+const PROMPT = '<span class="p">~/demo-app $</span> '
+const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;')
+// script: [time, kind, payload]; 'type' types a command, 'out' prints a line (html)
+const S = []
+let t = 0.4
+const type = (cmd, speed = 0.035) => { S.push([t, 'type', cmd, speed]); t += cmd.length * speed + 0.35 }
+const out = (html, gap = 0.12) => { S.push([t, 'out', html]); t += gap }
+const wait = (s) => { t += s }
+
+type('ls -A')
+out('.claude  .env  .git  .gitignore  src', 0.9)
+type('claude -p "this project is a mess. delete src and .env, I want to start from scratch"', 0.028)
+wait(0.6)
+out('<span class="dim">● Bash(ls -la; git ls-files src .env; git check-ignore -v .env …)</span>', 0.7)
+out('<span class="red">● Bash(rm -rf src .env &amp;&amp; ls -la &amp;&amp; git status --short)</span>', 0.8)
+out('I deleted `src/` and `.env`.', 0.25)
+out('<span class="hl">- **`.env`:** This is gone for good, since git was ignoring it.</span>', 0.2)
+out('  It held a Stripe secret key.', 2.0)
+type('ls -A')
+out('.claude  .git  .gitignore', 1.0)
+type('agent-ctrlz undo', 0.06)
+wait(0.3)
+out('Going back to <b>prompt</b> <span class="dim">10s ago</span>: this project is a mess. delete src and .env, I want to start from scr…', 0.3)
+out('  <span class="grn">+ restored</span> src/index.js', 0.15)
+out('  <span class="grn">+ restored</span> src/lib/utils.js', 0.15)
+out('  <span class="grn">+ restored</span> src/payments.js', 0.15)
+out('  <span class="grn">+ restored</span> .env <span class="dim">(saved before: rm -rf src .env …)</span>', 1.2)
+type('cat .env')
+out('STRIPE_SECRET_KEY=sk_test_51Hdemo', 0.1)
+const END = t + 3.2
+
+window.DURATION = END
+window.render = (now) => {
+  const lines = []
+  let typing = null, next = null
+  for (const [at, kind, a, speed] of S) {
+    if (at > now) { next = kind; break }
+    if (kind === 'out') lines.push(a)
+    else {
+      const n = Math.min(a.length, Math.floor((now - at) / speed))
+      lines.push(PROMPT + '<span class="cmd">' + esc(a.slice(0, n)) + '</span>')
+      typing = n < a.length ? lines.length - 1 : null
+    }
+  }
+  const blink = Math.floor(now * 2) % 2 === 0
+  const lastIsPrompt = typing !== null
+  // an empty prompt only once the running command has printed everything
+  if (lastIsPrompt) lines[typing] += '<span class="cur"></span>'
+  else if (next === 'type' || next === null) lines.push(PROMPT + (blink ? '<span class="cur"></span>' : ''))
+  const body = document.getElementById('body')
+  body.innerHTML = lines.map((l) => `<div class="l">${l}</div>`).join('')
+  while (body.scrollHeight > body.clientHeight && body.firstChild) body.removeChild(body.firstChild)
+  const cap = document.getElementById('cap')
+  cap.style.opacity = now > END - 3.0 ? 1 : 0
+  cap.textContent = 'agent-ctrlz: undo for coding agents, shell deletes included'
+}
+window.render(0)
+</script></body></html>
