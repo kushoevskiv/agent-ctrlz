@@ -7,7 +7,7 @@ Claude Code's `/rewind` restores files the agent changed with its edit tools. It
 agent-ctrlz hooks into the agent and takes a snapshot of your project before every prompt and before every shell command or file edit. When a shell command is about to delete or overwrite something, it copies those paths aside first, including git-ignored files like `.env` and paths outside the project. It never blocks the agent.
 
 ```
-$ npx agent-ctrlz install
+$ npx github:kushoevskiv/agent-ctrlz install
 $ claude
 > clean up the repo
   ● Bash(rm -rf src .env)
