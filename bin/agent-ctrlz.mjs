@@ -196,7 +196,13 @@ function gc(root, days = KEEP_DAYS) {
     fs.rmSync(path.join(BASE, 'trash', t.id), { recursive: true, force: true })
     trash++
   }
-  return { snaps, trash }
+  let dbs = 0
+  for (const d of listDb()) {
+    if (d.time >= cutoff) continue
+    fs.rmSync(path.join(BASE, 'db', d.id), { recursive: true, force: true })
+    dbs++
+  }
+  return { snaps, trash, dbs }
 }
 
 function maybeGc(root) {
@@ -295,7 +301,16 @@ export function destructiveTargets(cmd, cwd0) {
     const add = (list, why) => { for (const w of list) targets.push(...expandWord(w, cwd)); if (list.length) reasons.add(why) }
     const addDel = (list, why) => { for (const w of list) if (unresolved(w)) opaque.push(w); add(list, why) }
     const line = words.join(' ')
-    for (const [re, what] of DB_PATTERNS) if (re.test(line)) { db.push(what); break }
+    for (const [re, what, kind] of DB_PATTERNS) {
+      if (!re.test(line)) continue
+      if (kind === 'sqlite') {
+        // the database is a file: copy it like any other target
+        const file = nonOptions(args).find((a) => !/\s/.test(a) && fs.existsSync(path.resolve(cwd, a)))
+        if (file) { add([file], 'sqlite3'); break }
+        db.push({ what, kind: 'other', line, cwd })
+      } else db.push({ what, kind, line, cwd })
+      break
+    }
     if (name === 'cd') { const d = args[0] ? expandWord(args[0], cwd)[0] : HOME; if (d) cwd = d; continue }
     if (name === 'rm' || name === 'unlink' || name === 'rmdir' || name === 'shred' || name === 'trash' || name === 'trash-put') addDel(nonOptions(args), name)
     else if (name === 'mv') { const a = nonOptions(args); addDel(a.slice(0, -1), 'mv'); add(a.slice(-1), 'mv') }
@@ -338,17 +353,20 @@ function unresolved(w) {
   return /`/.test(w) || /\$/.test(w.replace(/\$\{?(HOME|PWD)\}?/g, ''))
 }
 
+// [pattern, what it does, kind]: 'pg' and 'supabase' can be snapshotted with pg_dump, 'sqlite' is a file we copy
 const DB_PATTERNS = [
-  [/\bsupabase\s+db\s+reset\b/, 'supabase db reset wipes the database'],
-  [/\bdrizzle-kit\s+push\b.*--force\b/, 'drizzle-kit push --force accepts every data-loss statement'],
-  [/\bprisma\s+migrate\s+reset\b/, 'prisma migrate reset drops the database'],
-  [/\bprisma\s+db\s+push\b.*--(force-reset|accept-data-loss)\b/, 'prisma db push --force-reset / --accept-data-loss drops data'],
-  [/\b(psql|mysql|mariadb|sqlite3|pgcli|prisma\s+db\s+execute|supabase)\b.*\b(DROP\s+(TABLE|DATABASE|SCHEMA)|TRUNCATE)\b/i, 'SQL DROP / TRUNCATE'],
-  [/\b(dropdb|dropuser)\b/, 'dropdb deletes a database'],
-  [/\bdocker\s+volume\s+(rm|prune)\b/, 'docker volume rm deletes the data in the volume'],
-  [/\bdocker[\s-]compose\b.*\bdown\b.*(\s-v\b|--volumes)/, 'docker compose down -v deletes the volumes'],
-  [/\brails\s+db:(drop|reset|schema:load)\b/, 'rails db:drop / reset'],
-  [/\bmanage\.py\s+(flush|reset_db)\b/, 'manage.py flush deletes all rows'],
+  [/\bsupabase\s+db\s+reset\b/, 'supabase db reset wipes the database', 'supabase'],
+  [/\bdrizzle-kit\s+push\b.*--force\b/, 'drizzle-kit push --force accepts every data-loss statement', 'pg'],
+  [/\bprisma\s+migrate\s+reset\b/, 'prisma migrate reset drops the database', 'pg'],
+  [/\bprisma\s+db\s+push\b.*--(force-reset|accept-data-loss)\b/, 'prisma db push --force-reset / --accept-data-loss drops data', 'pg'],
+  [/\bsqlite3\b.*\b(DROP\s+(TABLE|VIEW|INDEX)|DELETE\s+FROM|TRUNCATE)\b/i, 'SQL DROP / DELETE in SQLite', 'sqlite'],
+  [/\b(psql|pgcli|prisma\s+db\s+execute|supabase)\b.*\b(DROP\s+(TABLE|DATABASE|SCHEMA)|TRUNCATE|DELETE\s+FROM\s+\S+\s*(;|"|'|$))/i, 'SQL DROP / TRUNCATE / DELETE without WHERE', 'pg'],
+  [/\b(mysql|mariadb)\b.*\b(DROP\s+(TABLE|DATABASE|SCHEMA)|TRUNCATE)\b/i, 'SQL DROP / TRUNCATE in MySQL', 'other'],
+  [/\b(dropdb|dropuser)\b/, 'dropdb deletes a database', 'other'],
+  [/\bdocker\s+volume\s+(rm|prune)\b/, 'docker volume rm deletes the data in the volume', 'other'],
+  [/\bdocker[\s-]compose\b.*\bdown\b.*(\s-v\b|--volumes)/, 'docker compose down -v deletes the volumes', 'other'],
+  [/\brails\s+db:(drop|reset|schema:load)\b/, 'rails db:drop / reset', 'other'],
+  [/\bmanage\.py\s+(flush|reset_db)\b/, 'manage.py flush deletes all rows', 'other'],
 ]
 
 // ---------- trash (copies of paths outside snapshots, or ignored by them) ----------
@@ -380,7 +398,6 @@ const SYSTEM_DIRS = new Set(['/', '/bin', '/boot', '/dev', '/etc', '/home', '/li
 export function irreversible(t, root) {
   const why = []
   for (const w of t.opaque) why.push(`it deletes "${w}", which agent-ctrlz cannot resolve before it runs`)
-  for (const d of t.db) why.push(`${d}, and agent-ctrlz does not snapshot databases yet`)
   let budget = MAX_TRASH
   for (const p of t.paths) {
     const home = p === HOME || HOME.startsWith(p + path.sep)
@@ -396,6 +413,114 @@ export function irreversible(t, root) {
     else budget -= size
   }
   return why
+}
+
+// ---------- database snapshots (Postgres via pg_dump) ----------
+
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]', 'host.docker.internal', ''])
+const DUMP_TIMEOUT = Number(process.env.AGENT_CTRLZ_DUMP_TIMEOUT_S || 120) * 1000
+
+function parseEnvFile(file) {
+  const out = {}
+  let text = ''
+  try { text = fs.readFileSync(file, 'utf8') } catch { return out }
+  for (const raw of text.split('\n')) {
+    const m = raw.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/)
+    if (!m) continue
+    let v = m[2]
+    if (/^["']/.test(v)) v = v.slice(1, v.lastIndexOf(v[0]) > 0 ? v.lastIndexOf(v[0]) : undefined)
+    else v = v.replace(/\s+#.*$/, '')
+    out[m[1]] = v
+  }
+  return out
+}
+
+function lookupVar(name, dirs) {
+  if (process.env[name]) return process.env[name]
+  for (const d of dirs) for (const f of ['.env.local', '.env.development.local', '.env.development', '.env']) {
+    const v = parseEnvFile(path.join(d, f))[name]
+    if (v) return v
+  }
+  return null
+}
+
+function firstExisting(dirs, names) {
+  for (const d of dirs) for (const n of names) { const f = path.join(d, n); if (fs.existsSync(f)) return f }
+  return null
+}
+
+// Find the Postgres URL a destructive database command is about to hit. Returns { url, source } or { why }.
+export function findPgUrl(entry, root) {
+  const { line, kind, cwd } = entry
+  const dirs = [...new Set([cwd, root].filter(Boolean))]
+  const lit = line.match(/postgres(?:ql)?:\/\/[^\s'"]+/)
+  if (lit) return { url: lit[0], source: 'command line' }
+  if (kind === 'supabase') {
+    if (/--linked\b/.test(line)) return { why: 'it targets the linked (remote) Supabase project, whose database password agent-ctrlz does not have' }
+    const cfg = firstExisting(dirs, ['supabase/config.toml'])
+    let port = 54322
+    if (cfg) { const m = fs.readFileSync(cfg, 'utf8').match(/\[db\][^[]*?\bport\s*=\s*(\d+)/); if (m) port = Number(m[1]) }
+    return { url: `postgresql://postgres:postgres@127.0.0.1:${port}/postgres`, source: cfg ? 'supabase/config.toml' : 'Supabase local default' }
+  }
+  const names = [...line.matchAll(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g)].map((m) => m[1])
+  if (/\bprisma\b/.test(line)) {
+    const schemaArg = line.match(/--schema[=\s]+(\S+)/)?.[1]
+    const files = [schemaArg && path.resolve(cwd, schemaArg), firstExisting(dirs, ['prisma.config.ts', 'prisma.config.js', 'prisma/schema.prisma', 'schema.prisma'])].filter(Boolean)
+    for (const f of files) { try { for (const m of fs.readFileSync(f, 'utf8').matchAll(/env\(\s*["'](\w+)["']\s*\)/g)) names.push(m[1]) } catch {} }
+  }
+  if (/\bdrizzle-kit\b/.test(line)) {
+    const cfg = line.match(/--config[=\s]+(\S+)/)?.[1]
+    const f = cfg ? path.resolve(cwd, cfg) : firstExisting(dirs, ['drizzle.config.ts', 'drizzle.config.js', 'drizzle.config.mjs', 'drizzle.config.cjs'])
+    try { for (const m of fs.readFileSync(f, 'utf8').matchAll(/process\.env\.(\w+)|env\(\s*["'](\w+)["']/g)) names.push(m[1] || m[2]) } catch {}
+  }
+  names.push('DATABASE_URL', 'POSTGRES_URL', 'DIRECT_URL', 'SUPABASE_DB_URL')
+  for (const n of [...new Set(names)]) {
+    const v = lookupVar(n, dirs)
+    if (v && /^postgres(ql)?:\/\//.test(v)) return { url: v, source: n }
+    if (v && /^(file:|mysql:|sqlserver:|mongodb)/.test(v)) return { why: `${n} points to a ${v.split(':')[0]} database; agent-ctrlz only snapshots Postgres` }
+  }
+  return { why: 'agent-ctrlz could not find the database URL to snapshot it first' }
+}
+
+function redact(url) {
+  try { const u = new URL(url); if (u.password) u.password = '***'; return u.toString() } catch { return url.replace(/:[^:@/]+@/, ':***@') }
+}
+
+function dbHost(url) {
+  try { return new URL(url).hostname } catch { return '?' }
+}
+
+function pgDump(entry, root, cmd, session) {
+  const found = findPgUrl(entry, root)
+  if (found.why) return { why: `${entry.what}, and ${found.why}` }
+  const ver = spawnSync('pg_dump', ['--version'], { encoding: 'utf8' })
+  if (ver.error) return { why: `${entry.what}, and pg_dump is not installed, so no snapshot could be taken (install the Postgres client tools)` }
+  const id = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '') + '-' + randomBytes(2).toString('hex')
+  const dir = path.join(BASE, 'db', id)
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const file = path.join(dir, 'dump.pgdump')
+  const r = spawnSync('pg_dump', ['--format=custom', '--no-owner', '--no-privileges', `--file=${file}`, `--dbname=${found.url}`], {
+    encoding: 'utf8', timeout: DUMP_TIMEOUT, env: { ...process.env, PGCONNECT_TIMEOUT: '10' },
+  })
+  if (r.status !== 0) {
+    fs.rmSync(dir, { recursive: true, force: true })
+    const err = r.error?.code === 'ETIMEDOUT' ? `it took longer than ${DUMP_TIMEOUT / 1000} s` : short((r.stderr || '').replace(/^pg_dump: (error: )?/, ''), 160)
+    return { why: `${entry.what}, and the snapshot of ${redact(found.url)} failed: ${err}` }
+  }
+  const host = dbHost(found.url)
+  const manifest = { id, time: new Date().toISOString(), command: cmd, cwd: entry.cwd, project: root, session: session || null,
+    url: found.url, shown: redact(found.url), source: found.source, host, bytes: fs.statSync(file).size, pg_dump: ver.stdout.trim() }
+  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2), { mode: 0o600 })
+  if (!LOCAL_HOSTS.has(host)) {
+    return { id, why: `${entry.what} on ${host}, which is not on this machine. A snapshot was saved first (agent-ctrlz restore-db ${id}), but restoring it later would lose anything written after now` }
+  }
+  return { id }
+}
+
+function listDb() {
+  const dir = path.join(BASE, 'db')
+  if (!fs.existsSync(dir)) return []
+  return fs.readdirSync(dir).map((id) => readJSON(path.join(dir, id, 'manifest.json'), null)).filter(Boolean).sort((a, b) => b.time.localeCompare(a.time))
 }
 
 function insideSnapshot(root, p) {
@@ -475,7 +600,9 @@ function hook(kind) {
         const cmd = String(ti.command || '')
         const t = destructiveTargets(cmd, cwd)
         if (root) snapshot(root, { event: 'bash', label: cmd, session })
-        const why = GUARD ? irreversible(t, root) : []
+        // databases first: a snapshot that works makes the command reversible
+        const dbWhy = t.db.map((d) => (d.kind === 'other' ? { why: `${d.what}, and agent-ctrlz can only snapshot Postgres` } : pgDump(d, root, cmd, session))).filter((r) => r.why).map((r) => r.why)
+        const why = GUARD ? [...dbWhy, ...irreversible(t, root)] : []
         if (t.paths.length) trashCopy({ ...t, paths: t.paths.filter((p) => !why.some((w) => w.startsWith(`${p} is `))), cmd, cwd, session, root })
         if (why.length) {
           // the one case where we step in: let the user decide, with the reason in front of them
@@ -552,6 +679,36 @@ function cmdList(args) {
       if (copied.length > 3) console.log(dim(`      … ${copied.length - 3} more`))
     }
   }
+  printDbList(all)
+}
+
+function printDbList(all) {
+  const dbs = listDb()
+  if (!dbs.length) return
+  console.log('\n' + bold('Database snapshots') + dim('  (agent-ctrlz restore-db <id>)'))
+  for (const d of dbs.slice(0, all ? dbs.length : 10)) {
+    console.log(`  ${d.id}  ${dim(ago(d.time).padEnd(8))} ${short(d.command, 50)}`)
+    console.log(dim(`      ${d.shown} (${fmtBytes(d.bytes)}, from ${d.source})`))
+  }
+}
+
+function cmdRestoreDb(args) {
+  const id = args.find((a) => !a.startsWith('-') && args[args.indexOf(a) - 1] !== '--to')
+  const dbs = listDb()
+  const d = id ? dbs.find((x) => x.id === id || x.id.startsWith(id)) : dbs[0]
+  if (!d) die(id ? `no database snapshot ${id}` : 'no database snapshots yet')
+  const toIdx = args.indexOf('--to')
+  const url = toIdx >= 0 ? args[toIdx + 1] : d.url
+  if (!url) die('--to needs a Postgres URL')
+  console.log(`Database snapshot ${bold(d.id)} ${dim(ago(d.time))}, taken before: ${short(d.command, 70)}`)
+  console.log(`  restore into ${bold(redact(url))}: tables in the snapshot are dropped and recreated with the data from then`)
+  if (!LOCAL_HOSTS.has(dbHost(url))) console.log(yellow(`  ${dbHost(url)} is not on this machine: anything written there since the snapshot will be lost`))
+  if (args.includes('--dry-run')) return
+  if (!confirm('Restore this database?', args)) { console.log(dim('Nothing changed.')); return }
+  const r = spawnSync('pg_restore', ['--clean', '--if-exists', '--no-owner', '--no-privileges', '--single-transaction', `--dbname=${url}`, path.join(BASE, 'db', d.id, 'dump.pgdump')], { encoding: 'utf8' })
+  if (r.error) die('pg_restore is not installed (install the Postgres client tools)')
+  if (r.status !== 0) die(`pg_restore failed, nothing was changed (single transaction):\n${(r.stderr || '').trim().split('\n').slice(0, 8).join('\n')}`)
+  console.log(green('Done.') + ' The database is back to the snapshot.')
 }
 
 function pickTarget(st, log, current, args) {
@@ -777,7 +934,7 @@ function cmdGc(args) {
   if (!(days >= 0)) die('--days needs a number')
   const root = projectRoot(process.cwd())
   const r = gc(unsafeRoot(root) ? null : root, days)
-  console.log(`Removed ${r.snaps} snapshots of this project and ${r.trash} saved deletes older than ${days} days.`)
+  console.log(`Removed ${r.snaps} snapshots of this project, ${r.trash} saved deletes and ${r.dbs} database snapshots older than ${days} days.`)
 }
 
 function help() {
@@ -791,6 +948,7 @@ function help() {
   ${bold('agent-ctrlz redo')}                  cancel the last undo
   ${bold('agent-ctrlz diff')} [--to n] [-p]    what changed since a snapshot
   ${bold('agent-ctrlz restore')} [id] [--force] put back files saved before an rm/mv/git clean (also outside the project)
+  ${bold('agent-ctrlz restore-db')} [id] [--to url] put a database back to its snapshot (taken before supabase db reset, drizzle push --force, DROP …)
   ${bold('agent-ctrlz snap')} [label]          take a snapshot by hand
   ${bold('agent-ctrlz status')}                are the hooks working? disk use, errors
   ${bold('agent-ctrlz gc')} [--days n]         remove snapshots and saved deletes older than n days (default ${KEEP_DAYS}, also runs daily)
@@ -814,6 +972,7 @@ if (isMain) {
       case 'redo': cmdRedo(args); break
       case 'diff': cmdDiff(args); break
       case 'restore': cmdRestore(args); break
+      case 'restore-db': cmdRestoreDb(args); break
       case 'snap': cmdSnap(args); break
       case 'status': case 'doctor': cmdStatus(); break
       case 'gc': cmdGc(args); break

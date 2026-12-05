@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { destructiveTargets } from '../bin/agent-ctrlz.mjs'
+import { destructiveTargets, findPgUrl } from '../bin/agent-ctrlz.mjs'
 
 const BIN = fileURLToPath(new URL('../bin/agent-ctrlz.mjs', import.meta.url))
 
@@ -206,7 +206,7 @@ test('gc removes old snapshots and saved deletes, undo still works afterwards', 
   assert.match(before, /Saved before shell deletes/)
   const g = t.run(['gc', '--days', '0'])
   assert.equal(g.status, 0, g.stderr)
-  assert.match(g.stdout, /Removed [1-9]\d* snapshots of this project and 1 saved deletes/)
+  assert.match(g.stdout, /Removed [1-9]\d* snapshots of this project, 1 saved deletes/)
   assert.doesNotMatch(t.run(['list']).stdout, /Saved before shell deletes/)
   // the newest snapshot is always kept, so the last delete can still be undone
   t.run(['undo'])
@@ -245,4 +245,56 @@ test('a deleted folder with a git-ignored file inside comes back whole, listed o
   assert.equal((r.stdout.match(/src\/ /g) || []).length, 0, r.stdout)
   assert.ok(fs.existsSync(path.join(t.proj, 'src', 'a.js')))
   assert.equal(fs.readFileSync(path.join(t.proj, 'src', 'local.json'), 'utf8'), '{"token":"x"}')
+})
+
+test('database URL is found where real projects keep it', () => {
+  const t = setup()
+  const db = (cmd) => destructiveTargets(cmd, t.proj).db[0]
+  const url = (cmd) => findPgUrl(db(cmd), t.proj)
+  // .env, as Next.js / Supabase / Prisma projects have it
+  fs.writeFileSync(path.join(t.proj, '.env.local'), 'DATABASE_URL="postgresql://app:s3cret@localhost:5432/app"\n')
+  assert.equal(url('npx drizzle-kit push --force').url, 'postgresql://app:s3cret@localhost:5432/app')
+  // prisma schema naming its own variable
+  fs.mkdirSync(path.join(t.proj, 'prisma'))
+  fs.writeFileSync(path.join(t.proj, 'prisma', 'schema.prisma'), 'datasource db {\n  provider = "postgresql"\n  url = env("PG_MAIN")\n}\n')
+  fs.appendFileSync(path.join(t.proj, '.env'), 'PG_MAIN=postgres://main@127.0.0.1/main\n')
+  assert.deepEqual(url('npx prisma migrate reset --force'), { url: 'postgres://main@127.0.0.1/main', source: 'PG_MAIN' })
+  // a literal URL on the command line wins
+  assert.equal(url('psql postgresql://x@db.example.com/prod -c "DROP TABLE users"').url, 'postgresql://x@db.example.com/prod')
+  // $VAR in the command
+  fs.appendFileSync(path.join(t.proj, '.env'), 'OTHER_DB=postgres://o@localhost/o\n')
+  assert.equal(url('psql "$OTHER_DB" -c "TRUNCATE orders"').url, 'postgres://o@localhost/o')
+  // local supabase: port from config.toml
+  fs.mkdirSync(path.join(t.proj, 'supabase'))
+  fs.writeFileSync(path.join(t.proj, 'supabase', 'config.toml'), '[api]\nport = 54321\n\n[db]\nport = 55432\n')
+  assert.equal(url('supabase db reset').url, 'postgresql://postgres:postgres@127.0.0.1:55432/postgres')
+  assert.match(url('supabase db reset --linked').why, /linked/)
+  // not Postgres
+  assert.equal(db('mysql -e "DROP DATABASE shop"').kind, 'other')
+  assert.equal(db('psql -c "select 1"'), undefined)
+  assert.equal(db('psql -c "DELETE FROM users WHERE id = 3"'), undefined)
+  assert.ok(db('psql -c "DELETE FROM users"'))
+})
+
+test('sqlite: the database file is copied, so nothing is asked', () => {
+  const t = setup()
+  fs.writeFileSync(path.join(t.proj, 'app.db'), 'SQLite format 3\0 pretend')
+  fs.appendFileSync(path.join(t.proj, '.gitignore'), '*.db\n')
+  assert.equal(t.ask('sqlite3 app.db "DROP TABLE users"'), null)
+  t.run(['list'])
+  fs.writeFileSync(path.join(t.proj, 'app.db'), 'emptied')
+  fs.rmSync(path.join(t.proj, 'app.db'))
+  t.run(['restore'])
+  assert.equal(fs.readFileSync(path.join(t.proj, 'app.db'), 'utf8'), 'SQLite format 3\0 pretend')
+})
+
+test('without pg_dump the database command is asked, with the reason', () => {
+  const t = setup()
+  fs.writeFileSync(path.join(t.proj, '.env.local'), 'DATABASE_URL=postgresql://app@localhost/app\n')
+  // a PATH with git but without pg_dump, whatever this machine has installed
+  const bin = path.join(t.tmp, 'bin')
+  fs.mkdirSync(bin)
+  fs.symlinkSync(execSync('command -v git', { encoding: 'utf8', shell: '/bin/bash' }).trim(), path.join(bin, 'git'))
+  const r = t.ask('npx drizzle-kit push --force', { PATH: bin })
+  assert.match(r.permissionDecisionReason, /pg_dump is not installed/)
 })
