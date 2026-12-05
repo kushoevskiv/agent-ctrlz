@@ -48,8 +48,28 @@ Done.
 | Files outside the project (`rm -rf ~/something`) | ❌ | ✅ copied before the command (500 MB limit) |
 | Home folder, system folder, or anything over the limit | ❌ | ⚠️ you are asked first, with the reason |
 | `rm -rf "$VAR/"`, `rm -rf $(…)`: targets unknown until it runs | ❌ | ⚠️ you are asked first |
-| Database reset or dropped (`supabase db reset`, `drizzle-kit push --force`, `prisma migrate reset`, `DROP TABLE`, `docker compose down -v`) | ❌ | ⚠️ you are asked first; a `pg_dump` snapshot is planned for v0.2 |
+| Local Postgres reset or dropped (`supabase db reset`, `drizzle-kit push --force`, `prisma migrate reset`, `psql … DROP TABLE`) | ❌ | ✅ `pg_dump` snapshot first, `agent-ctrlz restore-db` |
+| The same on a remote database (Supabase cloud, Neon, RDS) | ❌ | ⚠️ snapshot first, and you are asked: a restore would lose writes made after it |
+| SQLite (`sqlite3 app.db "DROP TABLE …"`) | ❌ | ✅ the file is copied first |
+| MySQL, `docker volume rm`, `docker compose down -v`, `rails db:drop` | ❌ | ⚠️ you are asked first |
 | `rm -rf node_modules`, `.venv`, `.next` | ❌ | not copied (a package manager recreates them), never asked |
+
+## Databases
+
+Before a command that destroys database data, agent-ctrlz finds the database URL the way the command itself would: a URL on the command line, a `$VARIABLE` in it, `env("…")` in the Prisma schema or config, `process.env.…` in `drizzle.config.*`, `supabase/config.toml` for a local Supabase, then `.env.local`, `.env.development` and `.env`. It runs `pg_dump` (2 minute limit) and lets the command run only if the dump worked.
+
+```
+$ agent-ctrlz restore-db
+Database snapshot 20261205T200022-798e 8s ago, taken before: psql "$DATABASE_URL" -c "DROP TABLE users"
+  restore into postgresql://app@localhost:55499/shop: tables in the snapshot are dropped and recreated with the data from then
+
+Restore this database? [y/N] y
+Done. The database is back to the snapshot.
+```
+
+The restore runs in one transaction: if anything fails, the database is left as it was. Dumps are stored with owner-only permissions in `~/.agent-ctrlz/db/` and removed after 7 days like everything else. No `pg_dump` installed, a URL it cannot find, or `supabase db reset --linked` (no password): you are asked, with the reason.
+
+Tested end to end against PostgreSQL 18: a real Claude Code session dropped a `users` table, `restore-db` brought back the rows and the id sequence.
 
 ## Commands
 
@@ -62,6 +82,7 @@ agent-ctrlz undo --to <n>           go back to snapshot n from "list"
 agent-ctrlz redo                    cancel the last undo
 agent-ctrlz diff [--to <n>] [-p]    what changed since a snapshot
 agent-ctrlz restore [id] [--force]  put back files saved before an rm / mv / git clean
+agent-ctrlz restore-db [id] [--to url]  put a database back to the snapshot taken before a reset / DROP
 agent-ctrlz snap [label]            take a snapshot by hand
 agent-ctrlz status                  are the hooks working? snapshots, disk use, errors
 agent-ctrlz gc [--days n]           remove snapshots and saved deletes older than n days
@@ -77,7 +98,7 @@ agent-ctrlz uninstall [--project]
 - **Asking** uses Claude Code's own permission prompt (`permissionDecision: "ask"`). Every time it asks is logged to `~/.agent-ctrlz/asked.jsonl`. Turn it off with `AGENT_CTRLZ_GUARD=0`.
 - **Hooks never fail the agent.** Any error is written to `~/.agent-ctrlz/errors.log` and the command runs normally. A hook takes about 60 ms on a 200-file project.
 
-Settings via environment variables: `AGENT_CTRLZ_GUARD` (1), `AGENT_CTRLZ_KEEP_DAYS` (7), `AGENT_CTRLZ_HOME`, `AGENT_CTRLZ_MAX_FILE_MB` (10), `AGENT_CTRLZ_MAX_TRASH_MB` (500), `AGENT_CTRLZ_MAX_FILES` (50000).
+Settings via environment variables: `AGENT_CTRLZ_GUARD` (1), `AGENT_CTRLZ_KEEP_DAYS` (7), `AGENT_CTRLZ_DUMP_TIMEOUT_S` (120), `AGENT_CTRLZ_HOME`, `AGENT_CTRLZ_MAX_FILE_MB` (10), `AGENT_CTRLZ_MAX_TRASH_MB` (500), `AGENT_CTRLZ_MAX_FILES` (50000).
 
 ## Limits
 
@@ -86,6 +107,7 @@ Settings via environment variables: `AGENT_CTRLZ_GUARD` (1), `AGENT_CTRLZ_KEEP_D
 - Snapshots are local and are not a backup of your disk. They do not protect against a command that deletes `~/.agent-ctrlz` itself.
 - Asking was tested in normal and `--allowedTools` sessions and in `claude -p` (where it blocks, since nobody can answer). It was not tested with `--dangerously-skip-permissions`.
 - `install --project` puts the hooks in `.claude/settings.json`, so Claude Code asks you to trust the folder the first time. The default user-level install does not.
+- Database snapshots are Postgres only and need the Postgres client tools (`pg_dump`, `pg_restore`). A `pg_dump` older than the server refuses to dump; you are asked in that case.
 - Linux and macOS. Needs Node 22+ and git.
 
 ## License

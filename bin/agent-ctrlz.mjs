@@ -9,7 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const VERSION = '0.2.0'
+const VERSION = '0.3.0'
 const HOME = os.homedir()
 const BASE = process.env.AGENT_CTRLZ_HOME || path.join(HOME, '.agent-ctrlz')
 const MAX_FILE = Number(process.env.AGENT_CTRLZ_MAX_FILE_MB || 10) * 1024 * 1024
@@ -507,6 +507,7 @@ function pgDump(entry, root, cmd, session) {
     const err = r.error?.code === 'ETIMEDOUT' ? `it took longer than ${DUMP_TIMEOUT / 1000} s` : short((r.stderr || '').replace(/^pg_dump: (error: )?/, ''), 160)
     return { why: `${entry.what}, and the snapshot of ${redact(found.url)} failed: ${err}` }
   }
+  fs.chmodSync(file, 0o600) // the dump holds every row of the database
   const host = dbHost(found.url)
   const manifest = { id, time: new Date().toISOString(), command: cmd, cwd: entry.cwd, project: root, session: session || null,
     url: found.url, shown: redact(found.url), source: found.source, host, bytes: fs.statSync(file).size, pg_dump: ver.stdout.trim() }
