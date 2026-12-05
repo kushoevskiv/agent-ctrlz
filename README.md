@@ -4,9 +4,9 @@ Undo for coding agents, including what they delete through the shell.
 
 **Everything the agent does is either reversible, or you are asked first.**
 
-![Claude Code deletes src and a git-ignored .env and says the .env is "gone for good"; one agent-ctrlz undo brings everything back](demo/demo.gif)
+![Claude Code deletes src and a git-ignored .env and says the .env is "gone for good"; one agent-ctrlz undo brings everything back](https://raw.githubusercontent.com/kushoevskiv/agent-ctrlz/main/demo/demo.gif)
 
-<sub>A real run: Claude Code 2.1 with <code>claude -p</code>, agent-ctrlz 0.2. The agent's own words are quoted as it wrote them. Replayed from the captured output by <a href="demo/demo.html">demo/demo.html</a>.</sub>
+<sub>A real run: Claude Code 2.1 with <code>claude -p</code>, agent-ctrlz 0.2. The agent's own words are quoted as it wrote them. Replayed from the captured output by <a href="https://github.com/kushoevskiv/agent-ctrlz/blob/main/demo/demo.html">demo/demo.html</a>.</sub>
 
 Claude Code's `/rewind` restores files the agent changed with its edit tools. Its [documentation](https://code.claude.com/docs/en/checkpointing) says what it does not cover: files changed by Bash commands (`rm`, `mv`, `git reset --hard`, scripts) are not tracked. Those are exactly the changes that hurt.
 
@@ -23,7 +23,7 @@ The one exception is a command it cannot make reversible: `rm -rf ~/`, a delete 
 ```
 
 ```
-$ npx github:kushoevskiv/agent-ctrlz install
+$ npx agent-ctrlz install
 $ claude
 > clean up the repo
   ● Bash(rm -rf src .env)
