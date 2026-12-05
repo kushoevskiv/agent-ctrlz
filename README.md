@@ -2,13 +2,25 @@
 
 Undo for coding agents, including what they delete through the shell.
 
+**Everything the agent does is either reversible, or you are asked first.**
+
 ![Claude Code deletes src and a git-ignored .env and says the .env is "gone for good"; one agent-ctrlz undo brings everything back](demo/demo.gif)
 
 <sub>A real run: Claude Code 2.1 with <code>claude -p</code>. The agent's own words are quoted as it wrote them. Replayed from the captured output by <a href="demo/demo.html">demo/demo.html</a>.</sub>
 
 Claude Code's `/rewind` restores files the agent changed with its edit tools. Its [documentation](https://code.claude.com/docs/en/checkpointing) says what it does not cover: files changed by Bash commands (`rm`, `mv`, `git reset --hard`, scripts) are not tracked. Those are exactly the changes that hurt.
 
-agent-ctrlz hooks into the agent and takes a snapshot of your project before every prompt and before every shell command or file edit. When a shell command is about to delete or overwrite something, it copies those paths aside first, including git-ignored files like `.env` and paths outside the project. It never blocks the agent.
+agent-ctrlz hooks into the agent and takes a snapshot of your project before every prompt and before every shell command or file edit. When a shell command is about to delete or overwrite something, it copies those paths aside first, including git-ignored files like `.env` and paths outside the project. It does not block the agent: the command runs, and you can undo it.
+
+The one exception is a command it cannot make reversible: `rm -rf ~/`, a delete through a variable it cannot see (`rm -rf "$BUILD_DIR/"`, the pattern behind several home-folder wipes), a folder over the copy limit, or a database reset. Then Claude Code shows you the reason and asks before it runs, even if you allowed Bash commands up front:
+
+```
+ Hook PreToolUse:Bash requires confirmation for this command:
+ agent-ctrlz cannot undo this command: it deletes "$NOPE_UNSET/zzz", which
+ agent-ctrlz cannot resolve before it runs. Allow it only if you are sure.
+ Do you want to proceed?
+ ❯ 1. Yes  2. No
+```
 
 ```
 $ npx github:kushoevskiv/agent-ctrlz install
@@ -30,8 +42,11 @@ Going back to prompt 12s ago: clean up the repo
 | File deleted or changed by a shell command in the project | ❌ (not tracked, per docs) | ✅ snapshot |
 | Uncommitted work wiped by `git reset --hard` / `git clean` | ❌ | ✅ snapshot |
 | Git-ignored file deleted (`.env`, local config) | ❌ | ✅ copied before the command |
-| Files outside the project (`rm -rf ~/something`) | ❌ | ✅ copied before the command (size limit) |
-| Database dropped or reset | ❌ | ❌ planned for v0.2 (`pg_dump` before `supabase db reset`, `prisma migrate reset`, `DROP`) |
+| Files outside the project (`rm -rf ~/something`) | ❌ | ✅ copied before the command (500 MB limit) |
+| Home folder, system folder, or anything over the limit | ❌ | ⚠️ you are asked first, with the reason |
+| `rm -rf "$VAR/"`, `rm -rf $(…)`: targets unknown until it runs | ❌ | ⚠️ you are asked first |
+| Database reset or dropped (`supabase db reset`, `drizzle-kit push --force`, `prisma migrate reset`, `DROP TABLE`, `docker compose down -v`) | ❌ | ⚠️ you are asked first; a `pg_dump` snapshot is planned for v0.2 |
+| `rm -rf node_modules`, `.venv`, `.next` | ❌ | not copied (a package manager recreates them), never asked |
 
 ## Commands
 
@@ -54,15 +69,18 @@ agent-ctrlz uninstall [--project]
 
 - **Snapshots** go to a separate git repository in `~/.agent-ctrlz/projects/<id>/`. Your own `.git`, branches, index and history are never touched. Untracked files are included, your `.gitignore` is respected, `node_modules`, `.venv`, `.next` and files over 10 MB are skipped. Unchanged states are not stored twice.
 - **Shell commands** are parsed before they run. `rm`, `mv`, `cp`/`install` over an existing file, `> file`, `truncate`, `dd of=`, `sed -i`, `find -delete`, `rsync --delete`, `git clean`, `git reset --hard`, `git checkout -- .`, `git restore` and `git stash` are recognized, through `cd`, `&&`, `sudo` and globs. Targets that the snapshot cannot hold (ignored files, whole directories, paths outside the project) are copied to `~/.agent-ctrlz/trash/` first, up to 500 MB per command.
+- **Asking** uses Claude Code's own permission prompt (`permissionDecision: "ask"`). Every time it asks is logged to `~/.agent-ctrlz/asked.jsonl`. Turn it off with `AGENT_CTRLZ_GUARD=0`.
 - **Hooks never fail the agent.** Any error is written to `~/.agent-ctrlz/errors.log` and the command runs normally. A hook takes about 60 ms on a 200-file project.
 
-Settings via environment variables: `AGENT_CTRLZ_HOME`, `AGENT_CTRLZ_MAX_FILE_MB` (10), `AGENT_CTRLZ_MAX_TRASH_MB` (500), `AGENT_CTRLZ_MAX_FILES` (50000).
+Settings via environment variables: `AGENT_CTRLZ_GUARD` (1), `AGENT_CTRLZ_HOME`, `AGENT_CTRLZ_MAX_FILE_MB` (10), `AGENT_CTRLZ_MAX_TRASH_MB` (500), `AGENT_CTRLZ_MAX_FILES` (50000).
 
 ## Limits
 
 - Claude Code only for now. Codex CLI support is planned; it is not claimed until it is tested.
 - Command parsing is best effort. A deletion hidden inside a script (`python cleanup.py`) is caught by the project snapshot, but not for git-ignored files or paths outside the project.
 - Snapshots are local and are not a backup of your disk. They do not protect against a command that deletes `~/.agent-ctrlz` itself.
+- Asking was tested in normal and `--allowedTools` sessions and in `claude -p` (where it blocks, since nobody can answer). It was not tested with `--dangerously-skip-permissions`.
+- `install --project` puts the hooks in `.claude/settings.json`, so Claude Code asks you to trust the folder the first time. The default user-level install does not.
 - Linux and macOS. Needs Node 22+ and git.
 
 ## License

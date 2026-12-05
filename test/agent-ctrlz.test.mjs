@@ -22,7 +22,7 @@ function setup() {
   fs.writeFileSync(path.join(proj, '.env'), 'SECRET=hunter2\n')
   fs.writeFileSync(path.join(outside, 'notes.txt'), 'keep me\n')
   execSync('git init -q && git add -A && git -c user.name=t -c user.email=t@t commit -qm init', { cwd: proj })
-  const run = (args, opts = {}) => spawnSync(process.execPath, [BIN, ...args], { cwd: opts.cwd || proj, env: { ...process.env, AGENT_CTRLZ_HOME: base }, input: opts.input, encoding: 'utf8' })
+  const run = (args, opts = {}) => spawnSync(process.execPath, [BIN, ...args], { cwd: opts.cwd || proj, env: { ...process.env, AGENT_CTRLZ_HOME: base, ...opts.env }, input: opts.input, encoding: 'utf8' })
   const hook = (kind, payload) => {
     const r = run(['hook', kind], { input: JSON.stringify({ session_id: 's1', cwd: proj, ...payload }) })
     assert.equal(r.status, 0, r.stderr)
@@ -30,7 +30,13 @@ function setup() {
   }
   // simulate the agent actually running the command after the hook
   const bash = (command) => { hook('pre', { tool_name: 'Bash', tool_input: { command } }); execSync(command, { cwd: proj, shell: '/bin/bash' }) }
-  return { tmp, base, proj, outside, run, hook, bash }
+  // run only the hook (never the command) and return what it told Claude Code
+  const ask = (command, env) => {
+    const r = run(['hook', 'pre'], { input: JSON.stringify({ session_id: 's1', cwd: proj, tool_name: 'Bash', tool_input: { command } }), env })
+    assert.equal(r.status, 0, r.stderr)
+    return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : null
+  }
+  return { tmp, base, proj, outside, run, hook, bash, ask }
 }
 
 test('rm -rf inside the project is undone', () => {
@@ -157,4 +163,34 @@ test('command parser finds what is about to be destroyed', () => {
   assert.deepEqual(p('sudo rm -rf ./src'), ['src'])
   assert.deepEqual(p('echo "rm -rf src"'), [])
   assert.deepEqual(p('git status && npm test'), [])
+})
+
+test('reversible or asked: what cannot be copied goes to the user', () => {
+  const t = setup()
+  const home = t.ask('rm -rf tests/patches/plan/ ~/')
+  assert.equal(home.permissionDecision, 'ask')
+  assert.match(home.permissionDecisionReason, /home folder/)
+  assert.match(t.ask('rm -rf "$BUILD_DIR/"').permissionDecisionReason, /cannot resolve/)
+  assert.match(t.ask('rm -rf $(cat dirs.txt)').permissionDecisionReason, /cannot resolve/)
+  assert.match(t.ask('npx supabase db reset').permissionDecisionReason, /supabase db reset/)
+  assert.match(t.ask('npx drizzle-kit push --force').permissionDecisionReason, /drizzle-kit/)
+  assert.match(t.ask('psql "$DATABASE_URL" -c "DROP TABLE users"').permissionDecisionReason, /DROP/)
+  assert.match(t.ask('docker compose down -v').permissionDecisionReason, /volumes/)
+  assert.match(t.ask('rm -rf /usr').permissionDecisionReason, /system folder/)
+})
+
+test('reversible or asked: everyday commands are never interrupted', () => {
+  const t = setup()
+  fs.mkdirSync(path.join(t.proj, 'node_modules', 'big'), { recursive: true })
+  fs.writeFileSync(path.join(t.proj, 'node_modules', 'big', 'x.bin'), Buffer.alloc(3 * 1024 * 1024))
+  for (const c of ['rm -rf src', 'rm -rf node_modules', 'git reset --hard', 'rm .env', `rm -rf "${t.outside}"`, 'npm test', 'echo $HOME', 'rm -rf "$HOME/../nope-does-not-exist"', 'psql -c "select 1"'])
+    assert.equal(t.ask(c, { AGENT_CTRLZ_MAX_TRASH_MB: '1' }), null, c)
+})
+
+test('reversible or asked: too large to copy is asked, and the guard can be switched off', () => {
+  const t = setup()
+  fs.writeFileSync(path.join(t.outside, 'video.mp4'), Buffer.alloc(2 * 1024 * 1024))
+  const env = { AGENT_CTRLZ_MAX_TRASH_MB: '1' }
+  assert.match(t.ask(`rm -rf "${t.outside}"`, env).permissionDecisionReason, /copy limit/)
+  assert.equal(t.ask(`rm -rf "${t.outside}"`, { ...env, AGENT_CTRLZ_GUARD: '0' }), null)
 })

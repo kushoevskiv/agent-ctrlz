@@ -9,13 +9,16 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const VERSION = '0.1.0'
+const VERSION = '0.2.0'
 const HOME = os.homedir()
 const BASE = process.env.AGENT_CTRLZ_HOME || path.join(HOME, '.agent-ctrlz')
 const MAX_FILE = Number(process.env.AGENT_CTRLZ_MAX_FILE_MB || 10) * 1024 * 1024
 const MAX_TRASH = Number(process.env.AGENT_CTRLZ_MAX_TRASH_MB || 500) * 1024 * 1024
 const MAX_FILES = Number(process.env.AGENT_CTRLZ_MAX_FILES || 50000)
 const DEFAULT_EXCLUDES = ['node_modules/', '.venv/', 'venv/', '__pycache__/', '.next/', '.nuxt/', '.turbo/', '.cache/', '.DS_Store']
+// folders a package manager or build can recreate: not copied, not counted against the size limit
+const REGEN = new Set(['node_modules', '.venv', 'venv', '__pycache__', '.next', '.nuxt', '.turbo', '.cache', '.pytest_cache', '.mypy_cache'])
+const GUARD = process.env.AGENT_CTRLZ_GUARD !== '0'
 
 // ---------- small helpers ----------
 
@@ -233,6 +236,8 @@ const PREFIXES = new Set(['sudo', 'command', 'builtin', 'exec', 'nohup', 'time',
 export function destructiveTargets(cmd, cwd0) {
   const targets = []
   const reasons = new Set()
+  const opaque = [] // delete arguments we cannot resolve ($VAR, `cmd`, $(cmd))
+  const db = [] // commands that destroy database data, which no file snapshot can bring back
   let cwd = cwd0
   for (const { words: raw, redirects } of tokenize(cmd)) {
     let words = raw.filter((w, i) => !(i === 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(w)))
@@ -243,9 +248,12 @@ export function destructiveTargets(cmd, cwd0) {
     const [cmd0, ...args] = words
     const name = path.basename(cmd0)
     const add = (list, why) => { for (const w of list) targets.push(...expandWord(w, cwd)); if (list.length) reasons.add(why) }
+    const addDel = (list, why) => { for (const w of list) if (unresolved(w)) opaque.push(w); add(list, why) }
+    const line = words.join(' ')
+    for (const [re, what] of DB_PATTERNS) if (re.test(line)) { db.push(what); break }
     if (name === 'cd') { const d = args[0] ? expandWord(args[0], cwd)[0] : HOME; if (d) cwd = d; continue }
-    if (name === 'rm' || name === 'unlink' || name === 'rmdir' || name === 'shred' || name === 'trash' || name === 'trash-put') add(nonOptions(args), name)
-    else if (name === 'mv') { const a = nonOptions(args); add(a, 'mv') }
+    if (name === 'rm' || name === 'unlink' || name === 'rmdir' || name === 'shred' || name === 'trash' || name === 'trash-put') addDel(nonOptions(args), name)
+    else if (name === 'mv') { const a = nonOptions(args); addDel(a.slice(0, -1), 'mv'); add(a.slice(-1), 'mv') }
     else if (name === 'cp' || name === 'install' || name === 'ln') { const a = nonOptions(args); if (a.length >= 2) add([a[a.length - 1]], name + ' (overwrite)') }
     else if (name === 'truncate') add(nonOptions(args.filter((a, i) => !/^-s$/.test(args[i - 1] ?? ''))).filter((a) => !/^[+-]?\d/.test(a)), 'truncate')
     else if (name === 'dd') add(args.filter((a) => a.startsWith('of=')).map((a) => a.slice(3)), 'dd of=')
@@ -258,10 +266,10 @@ export function destructiveTargets(cmd, cwd0) {
       if (args.includes('-delete') || args.some((a, i) => a === '-exec' && /^(rm|shred|unlink)$/.test(path.basename(args[i + 1] || '')))) {
         const starts = []
         for (const a of args) { if (a.startsWith('-') || a === '!' || a === '(') break; starts.push(a) }
-        add(starts.length ? starts : ['.'], 'find -delete')
+        addDel(starts.length ? starts : ['.'], 'find -delete')
       }
     } else if (name === 'rsync') {
-      if (args.some((a) => a.startsWith('--delete'))) { const a = nonOptions(args); if (a.length >= 2) add([a[a.length - 1]], 'rsync --delete') }
+      if (args.some((a) => a.startsWith('--delete'))) { const a = nonOptions(args); if (a.length >= 2) addDel([a[a.length - 1]], 'rsync --delete') }
     } else if (name === 'git') {
       const sub = args.find((a) => !a.startsWith('-'))
       if (sub === 'clean' || (sub === 'reset' && args.includes('--hard')) || sub === 'restore' || sub === 'stash' ||
@@ -278,26 +286,71 @@ export function destructiveTargets(cmd, cwd0) {
     seen.add(t)
     try { fs.lstatSync(t); existing.push(t) } catch {}
   }
-  return { paths: existing, reasons: [...reasons], cwd }
+  return { paths: existing, reasons: [...reasons], cwd, opaque, db }
 }
+
+function unresolved(w) {
+  return /`/.test(w) || /\$/.test(w.replace(/\$\{?(HOME|PWD)\}?/g, ''))
+}
+
+const DB_PATTERNS = [
+  [/\bsupabase\s+db\s+reset\b/, 'supabase db reset wipes the database'],
+  [/\bdrizzle-kit\s+push\b.*--force\b/, 'drizzle-kit push --force accepts every data-loss statement'],
+  [/\bprisma\s+migrate\s+reset\b/, 'prisma migrate reset drops the database'],
+  [/\bprisma\s+db\s+push\b.*--(force-reset|accept-data-loss)\b/, 'prisma db push --force-reset / --accept-data-loss drops data'],
+  [/\b(psql|mysql|mariadb|sqlite3|pgcli|prisma\s+db\s+execute|supabase)\b.*\b(DROP\s+(TABLE|DATABASE|SCHEMA)|TRUNCATE)\b/i, 'SQL DROP / TRUNCATE'],
+  [/\b(dropdb|dropuser)\b/, 'dropdb deletes a database'],
+  [/\bdocker\s+volume\s+(rm|prune)\b/, 'docker volume rm deletes the data in the volume'],
+  [/\bdocker[\s-]compose\b.*\bdown\b.*(\s-v\b|--volumes)/, 'docker compose down -v deletes the volumes'],
+  [/\brails\s+db:(drop|reset|schema:load)\b/, 'rails db:drop / reset'],
+  [/\bmanage\.py\s+(flush|reset_db)\b/, 'manage.py flush deletes all rows'],
+]
 
 // ---------- trash (copies of paths outside snapshots, or ignored by them) ----------
 
-function sizeOf(p, limit) {
-  let total = 0
+// bytes that would be copied (regenerable folders skipped); Infinity when over the limit or too many files
+function sizeOf(p, limit, maxEntries = 100000) {
+  let total = 0, entries = 0
   const stack = [p]
   while (stack.length) {
     const cur = stack.pop()
     let s
     try { s = fs.lstatSync(cur) } catch { continue }
+    if (++entries > maxEntries) return Infinity
     if (s.isDirectory()) {
+      if (cur !== p && REGEN.has(path.basename(cur))) continue
       let names = []
       try { names = fs.readdirSync(cur) } catch {}
       for (const n of names) stack.push(path.join(cur, n))
     } else total += s.size
-    if (total > limit) return total
+    if (total > limit) return Infinity
   }
   return total
+}
+
+const SYSTEM_DIRS = new Set(['/', '/bin', '/boot', '/dev', '/etc', '/home', '/lib', '/lib64', '/opt', '/proc', '/root', '/sbin', '/srv', '/sys', '/usr', '/var',
+  '/Applications', '/Library', '/System', '/Users', '/Volumes', '/private'])
+
+// Reasons this command cannot be made reversible. Empty means: go ahead, we have a copy.
+export function irreversible(t, root) {
+  const why = []
+  for (const w of t.opaque) why.push(`it deletes "${w}", which agent-ctrlz cannot resolve before it runs`)
+  for (const d of t.db) why.push(`${d}, and agent-ctrlz does not snapshot databases yet`)
+  let budget = MAX_TRASH
+  for (const p of t.paths) {
+    const home = p === HOME || HOME.startsWith(p + path.sep)
+    if (home) { why.push(`${p} is your home folder or contains it`); continue }
+    if (SYSTEM_DIRS.has(p)) { why.push(`${p} is a system folder`); continue }
+    if (root && p === root) continue // git reset/clean on the project: the snapshot covers it
+    let isDir = false
+    try { isDir = fs.lstatSync(p).isDirectory() } catch {}
+    if (root && !isDir && insideSnapshot(root, p)) continue
+    if (isDir && REGEN.has(path.basename(p))) continue
+    const size = sizeOf(p, budget)
+    if (size === Infinity) why.push(`${p} is larger than the ${fmtBytes(MAX_TRASH)} copy limit`)
+    else budget -= size
+  }
+  return why
 }
 
 function insideSnapshot(root, p) {
@@ -322,11 +375,13 @@ function trashCopy({ paths, reasons, cmd, cwd, session, root }) {
     if (covered) { items.push({ path: p, copied: false, note: 'in snapshot' }); continue }
     if (p === root && root) { items.push({ path: p, copied: false, note: 'in snapshot' }); continue }
     const bytes = sizeOf(p, budget)
-    if (bytes > budget) { items.push({ path: p, copied: false, bytes, note: `too large (limit ${fmtBytes(MAX_TRASH)})` }); continue }
+    if (bytes === Infinity) { items.push({ path: p, copied: false, bytes, note: `too large (limit ${fmtBytes(MAX_TRASH)})` }); continue }
     try {
       const dest = path.join(dir, 'files', p)
       fs.mkdirSync(path.dirname(dest), { recursive: true })
-      fs.cpSync(p, dest, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true, errorOnExist: false, force: true })
+      const filter = (src) => src === p || !REGEN.has(path.basename(src)) || !fs.lstatSync(src).isDirectory()
+      if (fs.lstatSync(p).isDirectory() && REGEN.has(path.basename(p))) { items.push({ path: p, copied: false, note: 'regenerable, not copied' }); continue }
+      fs.cpSync(p, dest, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true, errorOnExist: false, force: true, filter })
       budget -= bytes
       items.push({ path: p, copied: true, bytes, type: fs.lstatSync(p).isDirectory() ? 'dir' : 'file' })
     } catch (e) {
@@ -338,6 +393,11 @@ function trashCopy({ paths, reasons, cmd, cwd, session, root }) {
   const manifest = { id, time: new Date().toISOString(), cwd, command: cmd, reasons, session: session || null, project: root, items }
   fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2))
   return manifest
+}
+
+function appendGuard(entry) {
+  fs.mkdirSync(BASE, { recursive: true })
+  fs.appendFileSync(path.join(BASE, 'asked.jsonl'), JSON.stringify(entry) + '\n')
 }
 
 function listTrash() {
@@ -369,7 +429,14 @@ function hook(kind) {
         const cmd = String(ti.command || '')
         const t = destructiveTargets(cmd, cwd)
         if (root) snapshot(root, { event: 'bash', label: cmd, session })
-        if (t.paths.length) trashCopy({ ...t, cmd, cwd, session, root })
+        const why = GUARD ? irreversible(t, root) : []
+        if (t.paths.length) trashCopy({ ...t, paths: t.paths.filter((p) => !why.some((w) => w.startsWith(`${p} is `))), cmd, cwd, session, root })
+        if (why.length) {
+          // the one case where we step in: let the user decide, with the reason in front of them
+          const reason = `agent-ctrlz cannot undo this command: ${why.join('; ')}. Allow it only if you are sure.`
+          process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: reason } }))
+          appendGuard({ time: new Date().toISOString(), cwd, command: cmd, why, session })
+        }
       } else if (root) {
         snapshot(root, { event: tool.toLowerCase(), label: `${tool} ${ti.file_path || ti.notebook_path || ''}`, session })
       }
