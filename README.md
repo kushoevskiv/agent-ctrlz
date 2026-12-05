@@ -6,7 +6,7 @@ Undo for coding agents, including what they delete through the shell.
 
 ![Claude Code deletes src and a git-ignored .env and says the .env is "gone for good"; one agent-ctrlz undo brings everything back](demo/demo.gif)
 
-<sub>A real run: Claude Code 2.1 with <code>claude -p</code>. The agent's own words are quoted as it wrote them. Replayed from the captured output by <a href="demo/demo.html">demo/demo.html</a>.</sub>
+<sub>A real run: Claude Code 2.1 with <code>claude -p</code>, agent-ctrlz 0.2. The agent's own words are quoted as it wrote them. Replayed from the captured output by <a href="demo/demo.html">demo/demo.html</a>.</sub>
 
 Claude Code's `/rewind` restores files the agent changed with its edit tools. Its [documentation](https://code.claude.com/docs/en/checkpointing) says what it does not cover: files changed by Bash commands (`rm`, `mv`, `git reset --hard`, scripts) are not tracked. Those are exactly the changes that hurt.
 
@@ -28,10 +28,13 @@ $ claude
 > clean up the repo
   ● Bash(rm -rf src .env)
 $ agent-ctrlz undo
-Going back to prompt 12s ago: clean up the repo
+Back to prompt 12s ago: clean up the repo
   + restored src/payments.js
   + restored src/util.js
   + restored .env (saved before: rm -rf src .env)
+
+Apply this undo? [y/N] y
+Done.
 ```
 
 ## What it covers
@@ -60,10 +63,12 @@ agent-ctrlz redo                    cancel the last undo
 agent-ctrlz diff [--to <n>] [-p]    what changed since a snapshot
 agent-ctrlz restore [id] [--force]  put back files saved before an rm / mv / git clean
 agent-ctrlz snap [label]            take a snapshot by hand
+agent-ctrlz status                  are the hooks working? snapshots, disk use, errors
+agent-ctrlz gc [--days n]           remove snapshots and saved deletes older than n days
 agent-ctrlz uninstall [--project]
 ```
 
-`undo` and `redo` accept `--dry-run`. Every undo first snapshots the current state, so an undo can always be undone.
+`undo` and `redo` show what will change and ask before applying (`--yes` skips the question, `--dry-run` only shows). Every undo first snapshots the current state, so an undo can always be undone. Snapshots and saved deletes older than 7 days are removed once a day; the newest snapshot of a project is always kept.
 
 ## How it works
 
@@ -72,7 +77,7 @@ agent-ctrlz uninstall [--project]
 - **Asking** uses Claude Code's own permission prompt (`permissionDecision: "ask"`). Every time it asks is logged to `~/.agent-ctrlz/asked.jsonl`. Turn it off with `AGENT_CTRLZ_GUARD=0`.
 - **Hooks never fail the agent.** Any error is written to `~/.agent-ctrlz/errors.log` and the command runs normally. A hook takes about 60 ms on a 200-file project.
 
-Settings via environment variables: `AGENT_CTRLZ_GUARD` (1), `AGENT_CTRLZ_HOME`, `AGENT_CTRLZ_MAX_FILE_MB` (10), `AGENT_CTRLZ_MAX_TRASH_MB` (500), `AGENT_CTRLZ_MAX_FILES` (50000).
+Settings via environment variables: `AGENT_CTRLZ_GUARD` (1), `AGENT_CTRLZ_KEEP_DAYS` (7), `AGENT_CTRLZ_HOME`, `AGENT_CTRLZ_MAX_FILE_MB` (10), `AGENT_CTRLZ_MAX_TRASH_MB` (500), `AGENT_CTRLZ_MAX_FILES` (50000).
 
 ## Limits
 

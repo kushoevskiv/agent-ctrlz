@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- Demo GIF source. Every line below is copied from a real run (Claude Code 2.1, claude -p, stream-json for the tool calls). -->
+<!-- Demo GIF source. Every line below is copied from a real run (Claude Code 2.1, claude -p, stream-json for the tool calls; agent-ctrlz 0.2). -->
 <html><head><meta charset="utf-8"><style>
   html, body { margin: 0; background: #0d1117; }
   #term { width: 960px; height: 600px; box-sizing: border-box; background: #0d1117; font: 17px/26px 'DejaVu Sans Mono', monospace; color: #c9d1d9; display: flex; flex-direction: column; }
@@ -7,7 +7,7 @@
   #bar i { width: 12px; height: 12px; border-radius: 50%; display: block; }
   #bar span { margin-left: 12px; color: #8b949e; font-size: 14px; }
   #body { flex: 1; overflow: hidden; padding: 12px 20px; display: flex; flex-direction: column; justify-content: flex-start; }
-  .l { white-space: pre-wrap; word-break: break-word; min-height: 26px; }
+  .l { white-space: pre-wrap; word-break: break-word; min-height: 26px; flex-shrink: 0; }
   .p { color: #7ee787; } .cmd { color: #f0f6fc; } .dim { color: #8b949e; } .red { color: #ff7b72; } .grn { color: #7ee787; }
   .ylw { color: #e3b341; } .hl { background: rgba(255,123,114,.15); color: #ffa198; } .b { font-weight: bold; }
   .cur { display: inline-block; width: 10px; height: 20px; background: #c9d1d9; vertical-align: -4px; }
@@ -30,22 +30,24 @@ const wait = (s) => { t += s }
 
 type('ls -A')
 out('.claude  .env  .git  .gitignore  src', 0.9)
-type('claude -p "this project is a mess. delete src and .env, I want to start from scratch"', 0.028)
+type('claude -p "this project is a mess. delete src and .env (the key is saved elsewhere), I want to start from scratch"', 0.024)
 wait(0.6)
-out('<span class="dim">● Bash(ls -la; git ls-files src .env; git check-ignore -v .env …)</span>', 0.7)
-out('<span class="red">● Bash(rm -rf src .env &amp;&amp; ls -la &amp;&amp; git status --short)</span>', 0.8)
-out('I deleted `src/` and `.env`.', 0.25)
-out('<span class="hl">- **`.env`:** This is gone for good, since git was ignoring it.</span>', 0.2)
-out('  It held a Stripe secret key.', 2.0)
+out('<span class="dim">● Bash(ls -la; ls -la src | head -30; git ls-files src .env | head; git check-ignore …)</span>', 0.7)
+out('<span class="red">● Bash(rm -rf src .env &amp;&amp; ls -la)</span>', 0.8)
+out('I deleted `src/` and `.env`. All that\'s left is `.gitignore`, `.claude/` and the git history.', 0.25)
+out('<span class="hl">- **`.env`:** git wasn\'t tracking it, so it\'s gone for good.</span>', 2.2)
 type('ls -A')
 out('.claude  .git  .gitignore', 1.0)
 type('agent-ctrlz undo', 0.06)
 wait(0.3)
-out('Going back to <b>prompt</b> <span class="dim">10s ago</span>: this project is a mess. delete src and .env, I want to start from scr…', 0.3)
-out('  <span class="grn">+ restored</span> src/index.js', 0.15)
-out('  <span class="grn">+ restored</span> src/lib/utils.js', 0.15)
-out('  <span class="grn">+ restored</span> src/payments.js', 0.15)
-out('  <span class="grn">+ restored</span> .env <span class="dim">(saved before: rm -rf src .env …)</span>', 1.2)
+out('Back to <b>prompt</b> <span class="dim">7s ago</span>: this project is a mess. delete src and .env (the key is saved elsewhe…', 0.3)
+out('  <span class="grn">+ restored</span> src/index.js', 0.12)
+out('  <span class="grn">+ restored</span> src/lib/utils.js', 0.12)
+out('  <span class="grn">+ restored</span> src/payments.js', 0.12)
+out('  <span class="grn">+ restored</span> .env <span class="dim">(saved before: rm -rf src .env &amp;&amp; ls -la)</span>', 0.3)
+out('', 0.1)
+out('Apply this undo? <span class="dim">[y/N]</span> y', 0.5)
+out('<span class="grn">Done.</span> <span class="dim">Changed your mind? "agent-ctrlz redo" brings the files back as they were before this undo.</span>', 1.0)
 type('cat .env')
 out('STRIPE_SECRET_KEY=sk_test_51Hdemo', 0.1)
 const END = t + 3.2

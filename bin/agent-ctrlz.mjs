@@ -15,6 +15,7 @@ const BASE = process.env.AGENT_CTRLZ_HOME || path.join(HOME, '.agent-ctrlz')
 const MAX_FILE = Number(process.env.AGENT_CTRLZ_MAX_FILE_MB || 10) * 1024 * 1024
 const MAX_TRASH = Number(process.env.AGENT_CTRLZ_MAX_TRASH_MB || 500) * 1024 * 1024
 const MAX_FILES = Number(process.env.AGENT_CTRLZ_MAX_FILES || 50000)
+const KEEP_DAYS = Number(process.env.AGENT_CTRLZ_KEEP_DAYS || 7)
 const DEFAULT_EXCLUDES = ['node_modules/', '.venv/', 'venv/', '__pycache__/', '.next/', '.nuxt/', '.turbo/', '.cache/', '.DS_Store']
 // folders a package manager or build can recreate: not copied, not counted against the size limit
 const REGEN = new Set(['node_modules', '.venv', 'venv', '__pycache__', '.next', '.nuxt', '.turbo', '.cache', '.pytest_cache', '.mypy_cache'])
@@ -157,11 +158,55 @@ function snapshot(root, { event, label, session, force = false }) {
   const parent = headCommit(st)
   if (!force && parent && treeOf(st, parent) === tree) return null
   const msg = `${event}: ${short(label, 200)}`
-  const commit = git(st, ['commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', msg]).stdout.trim()
+  // no parent: every snapshot stands alone, so old ones can be pruned without rewriting history
+  const commit = git(st, ['commit-tree', tree, '-m', msg]).stdout.trim()
+  git(st, ['update-ref', `refs/snaps/${commit}`, commit])
   git(st, ['update-ref', 'refs/heads/main', commit])
   const entry = { commit, tree, time: new Date().toISOString(), event, label: short(label, 200), session: session || null }
   appendLog(st, entry)
   return entry
+}
+
+// ---------- cleanup ----------
+
+function gc(root, days = KEEP_DAYS) {
+  const cutoff = new Date(Date.now() - days * 86400000).toISOString()
+  let snaps = 0, trash = 0
+  if (root) {
+    const st = store(root)
+    if (fs.existsSync(path.join(st.gitDir, 'HEAD'))) {
+      const log = readLog(st)
+      const keep = log.filter((e) => e.time >= cutoff)
+      if (!keep.length && log.length) keep.push(log[log.length - 1]) // always keep the newest
+      const live = new Set(keep.flatMap((e) => [e.commit, e.from, e.to].filter(Boolean)))
+      for (const e of log) {
+        if (live.has(e.commit)) continue
+        git(st, ['update-ref', '-d', `refs/snaps/${e.commit}`], { allowFail: true })
+        snaps++
+      }
+      if (snaps) {
+        fs.writeFileSync(st.log, keep.map((e) => JSON.stringify(e) + '\n').join(''))
+        git(st, ['reflog', 'expire', '--expire=now', '--all'], { allowFail: true })
+        git(st, ['gc', '--prune=now', '--quiet'], { allowFail: true })
+      }
+    }
+  }
+  for (const t of listTrash()) {
+    if (t.time >= cutoff) continue
+    fs.rmSync(path.join(BASE, 'trash', t.id), { recursive: true, force: true })
+    trash++
+  }
+  return { snaps, trash }
+}
+
+function maybeGc(root) {
+  // at most once a day per project, from the prompt hook
+  const st = store(root)
+  const mark = path.join(st.dir, 'last-gc')
+  try { if (Date.now() - fs.statSync(mark).mtimeMs < 86400000) return } catch {}
+  fs.mkdirSync(st.dir, { recursive: true })
+  fs.writeFileSync(mark, new Date().toISOString())
+  gc(root)
 }
 
 // ---------- shell command parsing (best effort, never blocks) ----------
@@ -422,6 +467,7 @@ function hook(kind) {
     if (unsafeRoot(root)) root = null
     if (kind === 'prompt') {
       if (root) snapshot(root, { event: 'prompt', label: input.prompt || '(prompt)', session })
+      if (root) maybeGc(root)
     } else if (kind === 'pre') {
       const tool = input.tool_name || 'tool'
       const ti = input.tool_input || {}
@@ -532,6 +578,15 @@ function pickTarget(st, log, current, args) {
   die('nothing to undo: every snapshot matches the current files')
 }
 
+function confirm(question, args) {
+  if (args.includes('--yes') || args.includes('-y') || !process.stdin.isTTY) return true
+  process.stdout.write(`\n${question} ${dim('[y/N]')} `)
+  const buf = Buffer.alloc(64)
+  let answer = ''
+  try { answer = buf.subarray(0, fs.readSync(0, buf, 0, 64, null)).toString() } catch {}
+  return /^y(es)?$/i.test(answer.trim())
+}
+
 function cmdUndo(args) {
   const st = currentStore()
   const dry = args.includes('--dry-run')
@@ -539,29 +594,32 @@ function cmdUndo(args) {
   const current = before ? before.commit : headCommit(st)
   const log = readLog(st).filter((e) => e.commit !== current)
   const target = pickTarget(st, log, current, args)
-  console.log(`${dry ? 'Would go back' : 'Going back'} to ${bold(target.event)} ${dim(ago(target.time))}: ${short(target.label, 70)}`)
-  const diff = restoreTo(st, target.commit, current, dry)
-  printDiff(diff)
-  // copies taken before shell deletes since that snapshot: put back the ones in this project
-  // that are missing now (git-ignored files like .env); only mention the ones outside it
-  const outside = []
+  // plan first: files from the snapshot, plus copies taken before shell deletes since then
+  const diff = restoreTo(st, target.commit, current, true)
+  const fromTrash = [], outside = []
   for (const t of listTrash().filter((t) => t.time >= target.time)) {
     for (const x of t.items.filter((i) => i.copied)) {
       const rel = path.relative(st.root, x.path)
-      const inProject = !rel.startsWith('..') && !path.isAbsolute(rel)
-      if (!inProject) { outside.push({ id: t.id, path: x.path }); continue }
-      if (fs.existsSync(x.path)) continue
-      if (!dry) {
-        fs.mkdirSync(path.dirname(x.path), { recursive: true })
-        fs.cpSync(path.join(BASE, 'trash', t.id, 'files', x.path), x.path, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true })
-      }
-      console.log(`  ${green('+ restored')} ${rel}${x.type === 'dir' ? '/' : ''} ${dim('(saved before: ' + short(t.command, 40) + ')')}`)
+      if (rel.startsWith('..') || path.isAbsolute(rel)) { outside.push({ id: t.id, path: x.path }); continue }
+      if (fs.existsSync(x.path) || fromTrash.some((f) => f.path === x.path)) continue
+      // a folder the snapshot already brings back is only merged in, to add what git ignored (like src/.env)
+      const merge = diff.some((d) => d.file === rel || d.file.startsWith(rel + '/'))
+      fromTrash.push({ ...x, rel, id: t.id, command: t.command, merge })
     }
   }
+  console.log(`Back to ${bold(target.event)} ${dim(ago(target.time))}: ${short(target.label, 70)}`)
+  if (diff.length || !fromTrash.some((f) => !f.merge)) printDiff(diff)
+  for (const f of fromTrash.filter((f) => !f.merge)) console.log(`  ${green('+ restored')} ${f.rel}${f.type === 'dir' ? '/' : ''} ${dim('(saved before: ' + short(f.command, 40) + ')')}`)
   for (const o of outside) console.log(yellow(`  outside this project: ${o.path}`) + dim(`  → agent-ctrlz restore ${o.id}`))
-  if (dry) return
+  if (dry || (!diff.length && !fromTrash.length)) return
+  if (!confirm('Apply this undo?', args)) { console.log(dim('Nothing changed.')); return }
+  restoreTo(st, target.commit, current, false)
+  for (const f of fromTrash) {
+    fs.mkdirSync(path.dirname(f.path), { recursive: true })
+    fs.cpSync(path.join(BASE, 'trash', f.id, 'files', f.path), f.path, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true, force: false, errorOnExist: false })
+  }
   appendLog(st, { commit: current, tree: treeOf(st, current), time: new Date().toISOString(), event: 'undo', label: `undo to ${target.commit.slice(0, 8)}`, from: current, to: target.commit })
-  console.log(dim(`\nChanged your mind? "agent-ctrlz redo" brings the files back as they were before this undo.`))
+  console.log(green('Done.') + dim(` Changed your mind? "agent-ctrlz redo" brings the files back as they were before this undo.`))
 }
 
 function cmdRedo(args) {
@@ -571,10 +629,14 @@ function cmdRedo(args) {
   if (!lastUndo) die('nothing to redo')
   const before = snapshot(st.root, { event: 'before-redo', label: 'state before redo' })
   const current = before ? before.commit : headCommit(st)
-  console.log(`Bringing back the files as they were before the last undo ${dim(ago(lastUndo.time))}`)
-  const diff = restoreTo(st, lastUndo.from, current, args.includes('--dry-run'))
+  console.log(`Back to the files as they were before the last undo ${dim(ago(lastUndo.time))}`)
+  const diff = restoreTo(st, lastUndo.from, current, true)
   printDiff(diff)
-  if (!args.includes('--dry-run')) appendLog(st, { commit: lastUndo.from, tree: treeOf(st, lastUndo.from), time: new Date().toISOString(), event: 'redo', label: `redo to ${lastUndo.from.slice(0, 8)}` })
+  if (args.includes('--dry-run') || !diff.length) return
+  if (!confirm('Apply this redo?', args)) { console.log(dim('Nothing changed.')); return }
+  restoreTo(st, lastUndo.from, current, false)
+  console.log(green('Done.'))
+  appendLog(st, { commit: lastUndo.from, tree: treeOf(st, lastUndo.from), time: new Date().toISOString(), event: 'redo', label: `redo to ${lastUndo.from.slice(0, 8)}` })
 }
 
 function cmdDiff(args) {
@@ -668,6 +730,56 @@ function cmdUninstall(args) {
   console.log(`Removed agent-ctrlz hooks from ${file}. Your snapshots stay in ${BASE} until you delete that folder.`)
 }
 
+function dirSize(p) { const n = sizeOf(p, Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER); return n === Infinity ? 0 : n }
+
+function cmdStatus() {
+  const ok = (b) => (b ? green('✓') : red('✗'))
+  console.log(`${bold('agent-ctrlz')} ${VERSION}  ${dim(BASE)}`)
+  console.log(`  asking before irreversible commands: ${GUARD ? green('on') : yellow('off (AGENT_CTRLZ_GUARD=0)')}   keeping: ${KEEP_DAYS} days`)
+  console.log(bold('\nClaude Code hooks'))
+  let any = false
+  for (const [where, file] of [['user', path.join(HOME, '.claude', 'settings.json')], ['project', path.join(process.cwd(), '.claude', 'settings.json')]]) {
+    const st = readJSON(file, null)
+    const cmds = Object.entries(st?.hooks || {}).flatMap(([ev, gs]) => gs.flatMap((g) => (g.hooks || []).map((h) => [ev, String(h.command || '')]))).filter(([, c]) => c.includes(HOOK_MARK))
+    if (!cmds.length) { console.log(`  ${dim('-')} ${where}: ${dim('not installed')} ${dim(file)}`); continue }
+    any = true
+    const bin = cmds[0][1].match(/"([^"]+agent-ctrlz\.mjs)"/)?.[1]
+    const events = [...new Set(cmds.map(([ev]) => ev))]
+    const good = bin && fs.existsSync(bin) && events.includes('UserPromptSubmit') && events.includes('PreToolUse')
+    console.log(`  ${ok(good)} ${where}: ${events.join(' + ')} ${dim(file)}`)
+    if (bin && !fs.existsSync(bin)) console.log(red(`    hook script missing: ${bin}. Run "agent-ctrlz install" again.`))
+  }
+  if (!any) console.log(yellow('  Not installed. Run "agent-ctrlz install".'))
+  const root = projectRoot(process.cwd())
+  const st = store(root)
+  const log = readLog(st)
+  console.log(bold('\nThis project') + dim(`  ${root}`))
+  if (!log.length) console.log(dim('  no snapshots yet: start a Claude Code session here and send a prompt'))
+  else console.log(`  ${log.length} snapshots, last ${ago(log[log.length - 1].time)}, ${fmtBytes(dirSize(st.dir))} on disk`)
+  const trash = listTrash()
+  console.log(bold('\nSaved before shell deletes') + `  ${trash.length} ${dim('(' + fmtBytes(dirSize(path.join(BASE, 'trash'))) + ')')}`)
+  const asked = fs.existsSync(path.join(BASE, 'asked.jsonl')) ? fs.readFileSync(path.join(BASE, 'asked.jsonl'), 'utf8').split('\n').filter(Boolean) : []
+  if (asked.length) {
+    const last = readJSONLine(asked[asked.length - 1])
+    console.log(bold('Asked you first') + `  ${asked.length} times, last ${ago(last.time)}: ${dim(short(last.command, 60))}`)
+  }
+  const errFile = path.join(BASE, 'errors.log')
+  const errs = fs.existsSync(errFile) ? fs.readFileSync(errFile, 'utf8').split('\n').filter((l) => /^\d{4}-/.test(l)) : []
+  console.log(bold('Hook errors') + `  ${errs.length ? yellow(errs.length + ' (see ' + errFile + ')') : green('none')}`)
+  if (errs.length) console.log(dim('  last: ' + short(errs[errs.length - 1], 120)))
+}
+
+function readJSONLine(l) { try { return JSON.parse(l) } catch { return {} } }
+
+function cmdGc(args) {
+  const i = args.indexOf('--days')
+  const days = i >= 0 ? Number(args[i + 1]) : KEEP_DAYS
+  if (!(days >= 0)) die('--days needs a number')
+  const root = projectRoot(process.cwd())
+  const r = gc(unsafeRoot(root) ? null : root, days)
+  console.log(`Removed ${r.snaps} snapshots of this project and ${r.trash} saved deletes older than ${days} days.`)
+}
+
 function help() {
   console.log(`${bold('agent-ctrlz')} ${VERSION}: undo for coding agents, including what they delete through the shell
 
@@ -680,9 +792,11 @@ function help() {
   ${bold('agent-ctrlz diff')} [--to n] [-p]    what changed since a snapshot
   ${bold('agent-ctrlz restore')} [id] [--force] put back files saved before an rm/mv/git clean (also outside the project)
   ${bold('agent-ctrlz snap')} [label]          take a snapshot by hand
+  ${bold('agent-ctrlz status')}                are the hooks working? disk use, errors
+  ${bold('agent-ctrlz gc')} [--days n]         remove snapshots and saved deletes older than n days (default ${KEEP_DAYS}, also runs daily)
   ${bold('agent-ctrlz uninstall')} [--project]
 
-  Add --dry-run to undo/redo to only show what would change.`)
+  undo and redo show what will change and ask before applying. --yes skips the question, --dry-run only shows.`)
 }
 
 // ---------- main ----------
@@ -701,6 +815,8 @@ if (isMain) {
       case 'diff': cmdDiff(args); break
       case 'restore': cmdRestore(args); break
       case 'snap': cmdSnap(args); break
+      case 'status': case 'doctor': cmdStatus(); break
+      case 'gc': cmdGc(args); break
       case '-v': case '--version': console.log(VERSION); break
       default: help()
     }

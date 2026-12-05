@@ -194,3 +194,55 @@ test('reversible or asked: too large to copy is asked, and the guard can be swit
   assert.match(t.ask(`rm -rf "${t.outside}"`, env).permissionDecisionReason, /copy limit/)
   assert.equal(t.ask(`rm -rf "${t.outside}"`, { ...env, AGENT_CTRLZ_GUARD: '0' }), null)
 })
+
+test('gc removes old snapshots and saved deletes, undo still works afterwards', () => {
+  const t = setup()
+  t.hook('prompt', { prompt: 'one' })
+  t.bash('echo 1 > src/one.js')
+  t.bash(`rm -rf "${t.outside}"`)
+  t.hook('prompt', { prompt: 'two' })
+  t.bash('rm src/a.js')
+  const before = t.run(['list']).stdout
+  assert.match(before, /Saved before shell deletes/)
+  const g = t.run(['gc', '--days', '0'])
+  assert.equal(g.status, 0, g.stderr)
+  assert.match(g.stdout, /Removed [1-9]\d* snapshots of this project and 1 saved deletes/)
+  assert.doesNotMatch(t.run(['list']).stdout, /Saved before shell deletes/)
+  // the newest snapshot is always kept, so the last delete can still be undone
+  t.run(['undo'])
+  assert.ok(fs.existsSync(path.join(t.proj, 'src', 'a.js')))
+})
+
+test('status reports hooks, snapshots and errors', () => {
+  const t = setup()
+  let r = t.run(['status'])
+  assert.equal(r.status, 0, r.stderr)
+  assert.match(r.stdout, /project: .*not installed/)
+  t.run(['install', '--project'])
+  t.hook('prompt', { prompt: 'x' })
+  r = t.run(['status'])
+  assert.match(r.stdout, /✓ project: UserPromptSubmit \+ PreToolUse/)
+  assert.match(r.stdout, /1 snapshots, last/)
+  assert.match(r.stdout, /Hook errors  none/)
+})
+
+test('undo --dry-run changes nothing', () => {
+  const t = setup()
+  t.hook('prompt', { prompt: 'x' })
+  t.bash('rm -rf src')
+  const r = t.run(['undo', '--dry-run'])
+  assert.match(r.stdout, /restored src\/a.js/)
+  assert.ok(!fs.existsSync(path.join(t.proj, 'src')))
+})
+
+test('a deleted folder with a git-ignored file inside comes back whole, listed once', () => {
+  const t = setup()
+  fs.appendFileSync(path.join(t.proj, '.gitignore'), 'src/local.json\n')
+  fs.writeFileSync(path.join(t.proj, 'src', 'local.json'), '{"token":"x"}')
+  t.hook('prompt', { prompt: 'x' })
+  t.bash('rm -rf src')
+  const r = t.run(['undo'])
+  assert.equal((r.stdout.match(/src\/ /g) || []).length, 0, r.stdout)
+  assert.ok(fs.existsSync(path.join(t.proj, 'src', 'a.js')))
+  assert.equal(fs.readFileSync(path.join(t.proj, 'src', 'local.json'), 'utf8'), '{"token":"x"}')
+})
