@@ -1,5 +1,7 @@
 # agent-ctrlz
 
+[![npm](https://img.shields.io/npm/v/agent-ctrlz)](https://www.npmjs.com/package/agent-ctrlz) [![license](https://img.shields.io/github/license/kushoevskiv/agent-ctrlz)](LICENSE) ![Claude Code](https://img.shields.io/badge/works%20with-Claude%20Code-d97757) ![Codex](https://img.shields.io/badge/works%20with-Codex-111111)
+
 Undo for coding agents (Claude Code and Codex), including what they delete through the shell.
 
 **Everything the agent does is either reversible, or you are asked first.**
