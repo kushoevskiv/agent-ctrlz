@@ -1,10 +1,10 @@
 {
   "name": "agent-ctrlz",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Undo for coding agents, including what they delete through the shell. Everything the agent does is either reversible, or you are asked first.",
   "type": "module",
-  "bin": { "agent-ctrlz": "bin/agent-ctrlz.mjs" },
-  "files": ["bin/", "README.md", "LICENSE"],
+  "bin": { "agent-ctrlz": "cli/agent-ctrlz.mjs" },
+  "files": ["cli/", "README.md", "LICENSE"],
   "engines": { "node": ">=22" },
   "os": ["linux", "darwin"],
   "scripts": { "test": "node --test test/" },

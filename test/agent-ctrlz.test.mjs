@@ -5,9 +5,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { destructiveTargets, findPgUrl } from '../bin/agent-ctrlz.mjs'
+import { destructiveTargets, findPgUrl } from '../cli/agent-ctrlz.mjs'
 
-const BIN = fileURLToPath(new URL('../bin/agent-ctrlz.mjs', import.meta.url))
+const BIN = fileURLToPath(new URL('../cli/agent-ctrlz.mjs', import.meta.url))
 
 function setup() {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'actz-')))

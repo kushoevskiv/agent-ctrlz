@@ -41,6 +41,16 @@ Done.
 
 ## Install
 
+**As a Claude Code plugin**, from inside Claude Code:
+
+```
+/plugin install agent-ctrlz --marketplace kushoevskiv/agent-ctrlz
+```
+
+On Claude Code older than 2.1.275: `/plugin marketplace add kushoevskiv/agent-ctrlz`, then `/plugin install agent-ctrlz@agent-ctrlz`. The plugin adds the hooks; for `undo`, `list` and the other commands use `npx agent-ctrlz <command>` (or install the CLI below). If you also ran `agent-ctrlz install`, the plugin's hooks step aside so nothing runs twice.
+
+**Or with the CLI** (Claude Code and Codex):
+
 ```
 npm install -g agent-ctrlz     # or use npx agent-ctrlz <command> each time
 agent-ctrlz install            # Claude Code: adds the hooks to ~/.claude/settings.json

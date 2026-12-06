@@ -9,7 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const VERSION = '0.4.0'
+const VERSION = '0.5.0'
 const HOME = os.homedir()
 const BASE = process.env.AGENT_CTRLZ_HOME || path.join(HOME, '.agent-ctrlz')
 const MAX_FILE = Number(process.env.AGENT_CTRLZ_MAX_FILE_MB || 10) * 1024 * 1024
@@ -894,6 +894,16 @@ function selfCopy() {
   return bin
 }
 
+function hookedIn(file) {
+  const st = readJSON(file, null)
+  return Object.values(st?.hooks || {}).some((gs) => (gs || []).some((g) => (g.hooks || []).some((h) => String(h.command || '').includes(HOOK_MARK) && !String(h.command || '').includes('--plugin'))))
+}
+
+function pluginInstalled() {
+  const st = readJSON(path.join(HOME, '.claude', 'plugins', 'installed_plugins.json'), null)
+  return Object.keys(st?.plugins || {}).some((k) => k.startsWith('agent-ctrlz@'))
+}
+
 function cmdInstall(args) {
   const agent = agentOf(args)
   const A = AGENTS[agent]
@@ -948,6 +958,7 @@ function cmdStatus() {
     if (good && agent === 'codex') console.log(dim('    Codex runs them only after you trust them in /hooks'))
   }
   }
+  if (pluginInstalled()) { any = true; console.log(bold('\nClaude Code plugin') + `\n  ${green('✓')} agent-ctrlz plugin installed ${dim('(its hooks step aside if the ones above are also installed)')}`) }
   if (!any) console.log(yellow('\n  Not installed. Run "agent-ctrlz install" (Claude Code) or "agent-ctrlz install codex".'))
   const root = projectRoot(process.cwd())
   const st = store(root)
@@ -1006,7 +1017,10 @@ if (isMain) {
   const [cmd, ...args] = process.argv.slice(2)
   try {
     switch (cmd) {
-      case 'hook': hook(args[0], args.includes('--codex') ? 'codex' : 'claude'); break
+      case 'hook':
+        // the plugin's hooks step aside when hooks from "agent-ctrlz install" are also there, so nothing runs twice
+        if (args.includes('--plugin') && ['user', 'project'].some((w) => hookedIn(settingsPath(w === 'project' ? ['--project'] : [], 'claude')))) break
+        hook(args[0], args.includes('--codex') ? 'codex' : 'claude'); break
       case 'install': cmdInstall(args); break
       case 'uninstall': cmdUninstall(args); break
       case 'list': case 'ls': case 'log': cmdList(args); break
