@@ -9,7 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const VERSION = '0.5.0'
+const VERSION = '0.5.1'
 const HOME = os.homedir()
 const BASE = process.env.AGENT_CTRLZ_HOME || path.join(HOME, '.agent-ctrlz')
 const MAX_FILE = Number(process.env.AGENT_CTRLZ_MAX_FILE_MB || 10) * 1024 * 1024
@@ -736,7 +736,7 @@ function cmdRestoreDb(args) {
   console.log(green('Done.') + ' The database is back to the snapshot.')
 }
 
-function pickTarget(st, log, current, args) {
+function pickTarget(st, log, current, args, fallback = () => null) {
   const toIdx = args.indexOf('--to')
   if (toIdx >= 0) {
     const v = args[toIdx + 1]
@@ -750,14 +750,14 @@ function pickTarget(st, log, current, args) {
     // back to the start of the latest agent turn whose state differs from now
     const curTree = treeOf(st, current)
     for (let i = log.length - 1; i >= 0; i--) if (log[i].event === 'prompt' && log[i].tree !== curTree) return log[i]
-    die('no earlier turn to go back to')
+    return fallback('prompt') || die('no earlier turn to go back to')
   }
   const curTree = treeOf(st, current)
   for (let i = log.length - 1; i >= 0; i--) {
     const e = log[i]
     if (e.commit !== current && e.tree !== curTree && e.event !== 'before-undo') return e
   }
-  die('nothing to undo: every snapshot matches the current files')
+  return fallback() || die('nothing to undo: every snapshot matches the current files')
 }
 
 function confirm(question, args) {
@@ -775,7 +775,15 @@ function cmdUndo(args) {
   const before = snapshot(st.root, { event: 'before-undo', label: 'state before undo', force: false })
   const current = before ? before.commit : headCommit(st)
   const log = readLog(st).filter((e) => e.commit !== current)
-  const target = pickTarget(st, log, current, args)
+  // the tracked files can match every snapshot while a git-ignored file (like .env) was deleted:
+  // then the newest snapshot is the target, so the copies saved since it come back. Only the newest: an
+  // older copy of a file deleted on purpose later must not come back. Tracked files match it, so they stay.
+  const missingSince = (e) => listTrash().some((t) => t.time >= e.time && t.items.some((i) => i.copied && !fs.existsSync(i.path)))
+  const fallback = (event) => {
+    const e = readLog(st).reverse().find((x) => x.event !== 'before-undo' && x.event !== 'undo' && (!event || x.event === event))
+    return e && missingSince(e) ? e : null
+  }
+  const target = pickTarget(st, log, current, args, fallback)
   // plan first: files from the snapshot, plus copies taken before shell deletes since then
   const diff = restoreTo(st, target.commit, current, true)
   const fromTrash = [], outside = []

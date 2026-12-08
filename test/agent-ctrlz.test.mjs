@@ -72,6 +72,21 @@ test('git-ignored .env deleted by the agent can be restored', () => {
   assert.equal(fs.readFileSync(path.join(t.proj, '.env'), 'utf8'), 'SECRET=hunter2\n')
 })
 
+test('undo alone brings back a git-ignored .env when no tracked file changed', () => {
+  const t = setup()
+  t.hook('prompt', { prompt: 'delete the env file' })
+  t.bash('rm .env')
+  const u = t.run(['undo'])
+  assert.equal(u.status, 0, u.stderr)
+  assert.match(u.stdout, /restored \.env/)
+  assert.equal(fs.readFileSync(path.join(t.proj, '.env'), 'utf8'), 'SECRET=hunter2\n')
+  const turn = setup()
+  turn.hook('prompt', { prompt: 'delete the env file' })
+  turn.bash('rm .env')
+  assert.equal(turn.run(['undo', '--turn']).status, 0)
+  assert.ok(fs.existsSync(path.join(turn.proj, '.env')))
+})
+
 test('one undo brings back both tracked files and a git-ignored .env', () => {
   const t = setup()
   t.hook('prompt', { prompt: 'start fresh' })

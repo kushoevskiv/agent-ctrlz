@@ -1,6 +1,6 @@
 {
   "name": "agent-ctrlz",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Undo for coding agents, including what they delete through the shell (rm -rf, git reset --hard, sed -i, database resets). Snapshots before every prompt and edit; git-ignored files like .env are copied aside before a delete.",
   "author": { "name": "kushoevskiv", "url": "https://github.com/kushoevskiv" },
   "homepage": "https://github.com/kushoevskiv/agent-ctrlz",
