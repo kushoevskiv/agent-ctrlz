@@ -10,7 +10,7 @@ Undo for coding agents (Claude Code and Codex), including what they delete throu
 
 <sub>A real run: Claude Code 2.1 with <code>claude -p</code>, agent-ctrlz 0.2. The agent's own words are quoted as it wrote them. Replayed from the captured output by <a href="https://github.com/kushoevskiv/agent-ctrlz/blob/main/demo/demo.html">demo/demo.html</a>.</sub>
 
-Claude Code's `/rewind` restores files the agent changed with its edit tools. Its [documentation](https://code.claude.com/docs/en/checkpointing) says what it does not cover: files changed by Bash commands (`rm`, `mv`, `git reset --hard`, scripts) are not tracked. Those are exactly the changes that hurt.
+Claude Code's `/rewind` (alias `/undo`) restores files the agent changed with its edit tools, plus later Bash changes to a file the agent had already edited with those tools. Its [documentation](https://code.claude.com/docs/en/checkpointing) is explicit about the rest: "A file that only Bash commands changed isn't tracked and stays as it is." A `.env` the agent never opened, a folder removed with `rm -rf`, work wiped by `git reset --hard`: those are exactly the changes that hurt.
 
 agent-ctrlz hooks into the agent and takes a snapshot of your project before every prompt and before every shell command or file edit. When a shell command is about to delete or overwrite something, it copies those paths aside first, including git-ignored files like `.env` and paths outside the project. It does not block the agent: the command runs, and you can undo it.
 
@@ -71,8 +71,9 @@ In our tests Codex's own guard refused `rm -rf src .env`, and the agent then did
 | Lost by the agent | `/rewind` in Claude Code | agent-ctrlz |
 |---|---|---|
 | File changed with Edit / Write | ✅ | ✅ |
-| File deleted or changed by a shell command in the project | ❌ (not tracked, per docs) | ✅ snapshot |
-| Uncommitted work wiped by `git reset --hard` / `git clean` | ❌ | ✅ snapshot |
+| File the agent edited earlier, then changed by a shell command | ✅ (per docs) | ✅ snapshot |
+| File only a shell command touched (deleted, moved, overwritten) | ❌ (not tracked, per docs) | ✅ snapshot |
+| Uncommitted work wiped by `git reset --hard` / `git clean` | ⚠️ only files the agent had edited | ✅ snapshot |
 | Git-ignored file deleted (`.env`, local config) | ❌ | ✅ copied before the command |
 | Files outside the project (`rm -rf ~/something`) | ❌ | ✅ copied before the command (500 MB limit) |
 | Home folder, system folder, or anything over the limit | ❌ | ⚠️ you are asked first, with the reason |
