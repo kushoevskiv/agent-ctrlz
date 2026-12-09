@@ -106,9 +106,11 @@ Tested end to end against PostgreSQL 18: a real Claude Code session dropped a `u
 ```
 agent-ctrlz install [--project]     add the hooks to Claude Code (user settings, or this project's)
 agent-ctrlz list [--all]            snapshots of this project + copies saved before shell deletes
+agent-ctrlz list --json             the same as JSON, for agents and scripts
 agent-ctrlz undo                    go back to the last snapshot that differs from your files now
 agent-ctrlz undo --turn             go back to the start of the agent's last turn
 agent-ctrlz undo --to <n>           go back to snapshot n from "list"
+agent-ctrlz undo --only <paths>     bring back only these files or folders, keep every other change
 agent-ctrlz redo                    cancel the last undo
 agent-ctrlz diff [--to <n>] [-p]    what changed since a snapshot
 agent-ctrlz restore [id] [--force]  put back files saved before an rm / mv / git clean
@@ -118,6 +120,8 @@ agent-ctrlz status                  are the hooks working? snapshots, disk use, 
 agent-ctrlz gc [--days n]           remove snapshots and saved deletes older than n days
 agent-ctrlz uninstall [--project]
 ```
+
+`undo --only` is for "keep the fix, bring back the tests": it picks the newest snapshot where those paths differ from now and leaves every other file as it is, including git-ignored files inside a deleted folder (`undo --only src/.env`).
 
 `undo` and `redo` show what will change and ask before applying (`--yes` skips the question, `--dry-run` only shows). Every undo first snapshots the current state, so an undo can always be undone. Snapshots and saved deletes older than 7 days are removed once a day; the newest snapshot of a project is always kept.
 

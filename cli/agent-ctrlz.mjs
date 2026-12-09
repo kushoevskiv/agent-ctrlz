@@ -9,7 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const VERSION = '0.5.1'
+const VERSION = '0.6.0'
 const HOME = os.homedir()
 const BASE = process.env.AGENT_CTRLZ_HOME || path.join(HOME, '.agent-ctrlz')
 const MAX_FILE = Number(process.env.AGENT_CTRLZ_MAX_FILE_MB || 10) * 1024 * 1024
@@ -655,10 +655,43 @@ function changes(st, from, to) {
   return out
 }
 
-function restoreTo(st, target, current, dry) {
+// --only a.js src/: the paths given, relative to the current folder, as paths inside the project
+function onlyPaths(args, root) {
+  const i = args.indexOf('--only')
+  if (i < 0) return null
+  const out = []
+  for (const a of args.slice(i + 1)) {
+    if (a.startsWith('-')) break
+    const rel = path.relative(root, path.resolve(process.cwd(), a)).replace(/\/+$/, '')
+    if (rel.startsWith('..') || path.isAbsolute(rel)) die(`--only: ${a} is outside this project (${root})`)
+    out.push(rel)
+  }
+  if (!out.length) die('--only needs one or more files or folders')
+  return out
+}
+
+function matchesOnly(only, rel) {
+  return !only || only.some((p) => p === '' || rel === p || rel.startsWith(p + '/'))
+}
+
+// a copy saved before a shell delete that holds something --only asks for (the path itself, or a path inside a saved folder)
+function trashHasOnly(only, root, x) {
+  const rel = path.relative(root, x.path)
+  if (rel.startsWith('..') || path.isAbsolute(rel)) return false
+  return matchesOnly(only, rel) || (x.type === 'dir' && only.some((p) => p.startsWith(rel + '/')))
+}
+
+function restoreTo(st, target, current, dry, only = null) {
   // what will change in the working tree when going from `current` to `target`
-  const diff = changes(st, current, target)
+  const diff = changes(st, current, target).filter((d) => matchesOnly(only, d.file))
   if (dry) return diff
+  if (only) {
+    // only some paths: put back just those files, leave everything else as it is now
+    for (const d of diff) if (d.status === 'D') { try { fs.rmSync(path.join(st.root, d.file), { force: true }) } catch {} }
+    const files = diff.filter((d) => d.status !== 'D').map((d) => d.file)
+    if (files.length) git(st, ['--literal-pathspecs', 'checkout', target, '--pathspec-from-file=-', '--pathspec-file-nul'], { input: files.join('\0') })
+    return diff
+  }
   for (const d of diff) if (d.status === 'D') { try { fs.rmSync(path.join(st.root, d.file), { force: true }) } catch {} }
   git(st, ['read-tree', target])
   const files = diff.filter((d) => d.status !== 'D').map((d) => d.file)
@@ -688,6 +721,19 @@ function cmdList(args) {
   const root = projectRoot(process.cwd())
   const st = store(root)
   const log = readLog(st).reverse()
+  if (args.includes('--json')) {
+    // for agents and scripts: the numbers match "undo --to <n>"
+    const trash = listTrash().filter((t) => t.project === root || t.cwd?.startsWith(root) || t.items.some((x) => !x.path.startsWith(root)))
+    const asked = fs.existsSync(path.join(BASE, 'asked.jsonl')) ? fs.readFileSync(path.join(BASE, 'asked.jsonl'), 'utf8').split('\n').filter(Boolean).map(readJSONLine).filter((a) => !a.cwd || a.cwd.startsWith(root)) : []
+    console.log(JSON.stringify({
+      project: root,
+      snapshots: log.map((e, i) => ({ n: i + 1, time: e.time, event: e.event, label: e.label, commit: e.commit.slice(0, 12) })),
+      savedDeletes: trash.map((t) => ({ id: t.id, time: t.time, command: t.command, items: t.items.map((x) => ({ path: x.path, type: x.type, copied: !!x.copied, bytes: x.bytes || 0, existsNow: fs.existsSync(x.path) })) })),
+      databaseSnapshots: listDb().map((d) => ({ id: d.id, time: d.time, command: d.command, database: d.shown, bytes: d.bytes })),
+      asked,
+    }, null, 2))
+    return
+  }
   console.log(bold(`Snapshots of ${root}`) + dim('  (newest first; undo goes back to these)'))
   if (!log.length) console.log(dim('  none yet'))
   log.slice(0, all ? log.length : 15).forEach((e, i) => {
@@ -783,32 +829,54 @@ function cmdUndo(args) {
     const e = readLog(st).reverse().find((x) => x.event !== 'before-undo' && x.event !== 'undo' && (!event || x.event === event))
     return e && missingSince(e) ? e : null
   }
-  const target = pickTarget(st, log, current, args, fallback)
+  const only = onlyPaths(args, st.root)
+  // with --only and no --to/--turn: the newest snapshot where those paths differ from now
+  const pickOnly = () => {
+    for (let i = log.length - 1; i >= 0; i--) {
+      const e = log[i]
+      if (e.event === 'before-undo' || e.event === 'before-redo') continue
+      if (changes(st, current, e.commit).some((d) => matchesOnly(only, d.file))) return e
+      if (listTrash().some((t) => t.time >= e.time && t.items.some((x) => x.copied && trashHasOnly(only, st.root, x) && only.some((p) => !fs.existsSync(path.join(st.root, p)))))) return e
+    }
+    return die(`nothing to undo for ${only.join(', ')}: no snapshot has a different version`)
+  }
+  const target = only && !args.includes('--to') && !args.includes('--turn') ? pickOnly() : pickTarget(st, log, current, args, fallback)
   // plan first: files from the snapshot, plus copies taken before shell deletes since then
-  const diff = restoreTo(st, target.commit, current, true)
+  const diff = restoreTo(st, target.commit, current, true, only)
   const fromTrash = [], outside = []
   for (const t of listTrash().filter((t) => t.time >= target.time)) {
     for (const x of t.items.filter((i) => i.copied)) {
       const rel = path.relative(st.root, x.path)
-      if (rel.startsWith('..') || path.isAbsolute(rel)) { outside.push({ id: t.id, path: x.path }); continue }
+      if (rel.startsWith('..') || path.isAbsolute(rel)) { if (!only) outside.push({ id: t.id, path: x.path }); continue }
+      if (only && !trashHasOnly(only, st.root, x)) continue
       if (fs.existsSync(x.path) || fromTrash.some((f) => f.path === x.path)) continue
       // a folder the snapshot already brings back is only merged in, to add what git ignored (like src/.env)
       const merge = diff.some((d) => d.file === rel || d.file.startsWith(rel + '/'))
       fromTrash.push({ ...x, rel, id: t.id, command: t.command, merge })
     }
   }
-  console.log(`Back to ${bold(target.event)} ${dim(ago(target.time))}: ${short(target.label, 70)}`)
+  console.log(`Back to ${bold(target.event)} ${dim(ago(target.time))}: ${short(target.label, 70)}` + (only ? dim(`  (only ${only.map((p) => p || '.').join(', ')})`) : ''))
   if (diff.length || !fromTrash.some((f) => !f.merge)) printDiff(diff)
-  for (const f of fromTrash.filter((f) => !f.merge)) console.log(`  ${green('+ restored')} ${f.rel}${f.type === 'dir' ? '/' : ''} ${dim('(saved before: ' + short(f.command, 40) + ')')}`)
+  for (const f of fromTrash.filter((f) => !f.merge)) {
+    const inside = only && f.type === 'dir' ? only.filter((p) => p.startsWith(f.rel + '/')) : []
+    for (const shown of inside.length ? inside : [f.rel + (f.type === 'dir' ? '/' : '')]) console.log(`  ${green('+ restored')} ${shown} ${dim('(saved before: ' + short(f.command, 40) + ')')}`)
+  }
   for (const o of outside) console.log(yellow(`  outside this project: ${o.path}`) + dim(`  → agent-ctrlz restore ${o.id}`))
   if (dry || (!diff.length && !fromTrash.length)) return
   if (!confirm('Apply this undo?', args)) { console.log(dim('Nothing changed.')); return }
-  restoreTo(st, target.commit, current, false)
+  restoreTo(st, target.commit, current, false, only)
   for (const f of fromTrash) {
-    fs.mkdirSync(path.dirname(f.path), { recursive: true })
-    fs.cpSync(path.join(BASE, 'trash', f.id, 'files', f.path), f.path, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true, force: false, errorOnExist: false })
+    const src = path.join(BASE, 'trash', f.id, 'files', f.path)
+    // a folder copy with --only inside it: take just the paths asked for
+    const picks = only && f.type === 'dir' ? only.filter((p) => p.startsWith(f.rel + '/')).map((p) => path.join(st.root, p)) : []
+    for (const dest of picks.length ? picks : [f.path]) {
+      const from = path.join(src, path.relative(f.path, dest))
+      if (!fs.existsSync(from)) continue
+      fs.mkdirSync(path.dirname(dest), { recursive: true })
+      fs.cpSync(from, dest, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true, force: false, errorOnExist: false })
+    }
   }
-  appendLog(st, { commit: current, tree: treeOf(st, current), time: new Date().toISOString(), event: 'undo', label: `undo to ${target.commit.slice(0, 8)}`, from: current, to: target.commit })
+  appendLog(st, { commit: current, tree: treeOf(st, current), time: new Date().toISOString(), event: 'undo', label: `undo to ${target.commit.slice(0, 8)}` + (only ? ` (only ${only.join(', ')})` : ''), from: current, to: target.commit })
   console.log(green('Done.') + dim(` Changed your mind? "agent-ctrlz redo" brings the files back as they were before this undo.`))
 }
 
@@ -1003,9 +1071,11 @@ function help() {
 
   ${bold('agent-ctrlz install')} [codex] [--project]  add hooks to Claude Code, or to Codex (user settings, or this project's)
   ${bold('agent-ctrlz list')} [--all]          snapshots of this project + copies saved before shell deletes
+  ${bold('agent-ctrlz list --json')}           the same for agents and scripts, with what you were asked
   ${bold('agent-ctrlz undo')}                  go back to the last snapshot that differs from your files now
   ${bold('agent-ctrlz undo --turn')}           go back to the start of the agent's last turn
   ${bold('agent-ctrlz undo --to')} <n>         go back to snapshot n from "list"
+  ${bold('agent-ctrlz undo --only')} <paths>  bring back only these files or folders, keep every other change
   ${bold('agent-ctrlz redo')}                  cancel the last undo
   ${bold('agent-ctrlz diff')} [--to n] [-p]    what changed since a snapshot
   ${bold('agent-ctrlz restore')} [id] [--force] put back files saved before an rm/mv/git clean (also outside the project)
