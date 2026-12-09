@@ -66,6 +66,10 @@ Codex sends the same hook events, so snapshots, copies before deletes, database 
 
 In our tests Codex's own guard refused `rm -rf src .env`, and the agent then did the same delete with `python3 -c 'shutil.rmtree(…)'`. agent-ctrlz copies git-ignored files like `.env` before a delete written inside a script, so one undo still brought everything back.
 
+### Undo from the chat (paid skill)
+
+The CLI is free and stays free. If you want your agent to drive it from the chat (bring back only the files you name and keep the rest, take named checkpoints before risky work, report what a session deleted, and protect agents without hooks such as Cursor or Copilot), there is a skill on Agensi: [Undo AI Agent Changes](https://www.agensi.io/skills/undo-ai-agent-changes-restore-deleted-files-env). Buying it supports this project.
+
 ## What it covers
 
 | Lost by the agent | `/rewind` in Claude Code | agent-ctrlz |
