@@ -9,7 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const VERSION = '0.6.0'
+const VERSION = '0.6.1'
 const HOME = os.homedir()
 const BASE = process.env.AGENT_CTRLZ_HOME || path.join(HOME, '.agent-ctrlz')
 const MAX_FILE = Number(process.env.AGENT_CTRLZ_MAX_FILE_MB || 10) * 1024 * 1024
@@ -551,7 +551,22 @@ function ignoredPaths(root) {
     .slice(0, 2000)
 }
 
-function trashCopy({ paths, reasons, cmd, cwd, session, root }) {
+// A path in the project that is (or sits under) a symlink to somewhere outside it, like a dotfile manager's
+// link: the snapshot keeps only the link, so a write through it changes a file no snapshot holds.
+// Returns that real path, or null.
+export function linkedOutside(root, p) {
+  if (!root || !p) return null
+  const rel = path.relative(root, p)
+  if (rel.startsWith('..') || path.isAbsolute(rel)) return null
+  let real
+  try { real = fs.realpathSync(p) } catch { return null }
+  let realRoot = root
+  try { realRoot = fs.realpathSync(root) } catch {}
+  const r = path.relative(realRoot, real)
+  return r.startsWith('..') || path.isAbsolute(r) ? real : null
+}
+
+function trashCopy({ paths, reasons, cmd, cwd, session, root, via = {} }) {
   const items = []
   let budget = MAX_TRASH
   const id = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '') + '-' + randomBytes(2).toString('hex')
@@ -570,7 +585,7 @@ function trashCopy({ paths, reasons, cmd, cwd, session, root }) {
       if (fs.lstatSync(p).isDirectory() && REGEN.has(path.basename(p))) { items.push({ path: p, copied: false, note: 'regenerable, not copied' }); continue }
       fs.cpSync(p, dest, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true, errorOnExist: false, force: true, filter })
       budget -= bytes
-      items.push({ path: p, copied: true, bytes, type: fs.lstatSync(p).isDirectory() ? 'dir' : 'file' })
+      items.push({ path: p, copied: true, bytes, type: fs.lstatSync(p).isDirectory() ? 'dir' : 'file', ...(via[p] ? { via: via[p] } : {}) })
     } catch (e) {
       items.push({ path: p, copied: false, note: String(e.message || e) })
     }
@@ -624,7 +639,12 @@ function hook(kind, agent = 'claude') {
           const extra = ignoredPaths(root).filter((p) => !t.paths.includes(p))
           if (extra.length) { t.paths.push(...extra); t.reasons.push('script delete: git-ignored files copied first') }
         }
-        if (t.paths.length) trashCopy({ ...t, paths: t.paths.filter((p) => !why.some((w) => w.startsWith(`${p} is `))), cmd, cwd, session, root })
+        const via = {}
+        for (const p of [...t.paths]) {
+          const real = linkedOutside(root, p)
+          if (real && !t.paths.includes(real)) { t.paths.push(real); via[real] = p; t.reasons.push(`${p} links outside the project: ${real} copied first`) }
+        }
+        if (t.paths.length) trashCopy({ ...t, paths: t.paths.filter((p) => !why.some((w) => w.startsWith(`${p} is `))), cmd, cwd, session, root, via })
         if (why.length) {
           // the one case where we step in: let the user decide, with the reason in front of them
           // Codex does not support "ask" from a hook yet (it would run the command), so there we block and say why
@@ -637,6 +657,9 @@ function hook(kind, agent = 'claude') {
       } else if (root) {
         const file = ti.file_path || ti.notebook_path || (tool === 'apply_patch' ? (String(ti.command || '').match(/^\*\*\* (?:Update|Add|Delete) File: (.+)$/m)?.[1] || '') : '')
         snapshot(root, { event: tool.toLowerCase(), label: `${tool} ${file}`.trim(), session })
+        const abs = file && path.resolve(cwd, file)
+        const real = abs && fs.existsSync(abs) && linkedOutside(root, abs)
+        if (real) trashCopy({ paths: [real], reasons: [`${abs} links outside the project`], cmd: `${tool} ${file}`, cwd, session, root, via: { [real]: abs } })
       }
     }
   } catch (e) {
@@ -700,7 +723,7 @@ function restoreTo(st, target, current, dry, only = null) {
 }
 
 function printDiff(diff, verb = '') {
-  const mark = { A: green('+ restored'), M: yellow('~ reverted'), D: red('- removed ') }
+  const mark = { A: green('+ restored'), M: yellow('~ reverted'), T: yellow('~ reverted'), D: red('- removed ') }
   const shown = diff.slice(0, 40)
   for (const d of shown) console.log(`  ${mark[d.status] || d.status} ${d.file}`)
   if (diff.length > shown.length) console.log(dim(`  … and ${diff.length - shown.length} more`))
@@ -801,7 +824,8 @@ function pickTarget(st, log, current, args, fallback = () => null) {
   const curTree = treeOf(st, current)
   for (let i = log.length - 1; i >= 0; i--) {
     const e = log[i]
-    if (e.commit !== current && e.tree !== curTree && e.event !== 'before-undo') return e
+    // an 'undo' entry holds the files from before that undo: going back to it would be a redo
+    if (e.commit !== current && e.tree !== curTree && !['before-undo', 'before-redo', 'undo'].includes(e.event)) return e
   }
   return fallback() || die('nothing to undo: every snapshot matches the current files')
 }
@@ -824,7 +848,9 @@ function cmdUndo(args) {
   // the tracked files can match every snapshot while a git-ignored file (like .env) was deleted:
   // then the newest snapshot is the target, so the copies saved since it come back. Only the newest: an
   // older copy of a file deleted on purpose later must not come back. Tracked files match it, so they stay.
-  const missingSince = (e) => listTrash().some((t) => t.time >= e.time && t.items.some((i) => i.copied && !fs.existsSync(i.path)))
+  // (or a file outside the project the agent changed through a symlink: then it differs from the copy)
+  const differs = (t, i) => { try { return !fs.readFileSync(i.path).equals(fs.readFileSync(path.join(BASE, 'trash', t.id, 'files', i.path))) } catch { return true } }
+  const missingSince = (e) => listTrash().some((t) => t.time >= e.time && t.items.some((i) => i.copied && (!fs.existsSync(i.path) || (i.via && i.type === 'file' && differs(t, i)))))
   const fallback = (event) => {
     const e = readLog(st).reverse().find((x) => x.event !== 'before-undo' && x.event !== 'undo' && (!event || x.event === event))
     return e && missingSince(e) ? e : null
@@ -843,11 +869,17 @@ function cmdUndo(args) {
   const target = only && !args.includes('--to') && !args.includes('--turn') ? pickOnly() : pickTarget(st, log, current, args, fallback)
   // plan first: files from the snapshot, plus copies taken before shell deletes since then
   const diff = restoreTo(st, target.commit, current, true, only)
-  const fromTrash = [], outside = []
+  const fromTrash = [], outside = [], linked = []
   for (const t of listTrash().filter((t) => t.time >= target.time)) {
     for (const x of t.items.filter((i) => i.copied)) {
       const rel = path.relative(st.root, x.path)
-      if (rel.startsWith('..') || path.isAbsolute(rel)) { if (!only) outside.push({ id: t.id, path: x.path }); continue }
+      if (rel.startsWith('..') || path.isAbsolute(rel)) {
+        // a file outside the project that the agent changed through a symlink in it: the oldest copy since the target wins
+        const linkRel = x.via ? path.relative(st.root, x.via) : null
+        if (linkRel && !linkRel.startsWith('..') && matchesOnly(only, linkRel)) { if (!linked.some((l) => l.path === x.path)) linked.unshift({ ...x, linkRel, id: t.id }); else linked[linked.findIndex((l) => l.path === x.path)] = { ...x, linkRel, id: t.id } }
+        else if (!only) outside.push({ id: t.id, path: x.path })
+        continue
+      }
       if (only && !trashHasOnly(only, st.root, x)) continue
       if (fs.existsSync(x.path) || fromTrash.some((f) => f.path === x.path)) continue
       // a folder the snapshot already brings back is only merged in, to add what git ignored (like src/.env)
@@ -861,10 +893,17 @@ function cmdUndo(args) {
     const inside = only && f.type === 'dir' ? only.filter((p) => p.startsWith(f.rel + '/')) : []
     for (const shown of inside.length ? inside : [f.rel + (f.type === 'dir' ? '/' : '')]) console.log(`  ${green('+ restored')} ${shown} ${dim('(saved before: ' + short(f.command, 40) + ')')}`)
   }
-  for (const o of outside) console.log(yellow(`  outside this project: ${o.path}`) + dim(`  → agent-ctrlz restore ${o.id}`))
-  if (dry || (!diff.length && !fromTrash.length)) return
+  for (const l of linked) console.log(`  ${yellow('~ reverted')} ${l.linkRel} ${dim('→ ' + l.path + ' (outside the project, through a symlink)')}`)
+  for (const o of outside) console.log(yellow(`  outside this project: ${o.path}`) + dim(`  → agent-ctrlz restore ${o.id}${fs.existsSync(o.path) ? ' --force' : ''}`))
+  if (dry || (!diff.length && !fromTrash.length && !linked.length)) return
   if (!confirm('Apply this undo?', args)) { console.log(dim('Nothing changed.')); return }
   restoreTo(st, target.commit, current, false, only)
+  for (const l of linked) {
+    // write the saved content into the real file, so the link (and any other link to it) stays as it is
+    const src = path.join(BASE, 'trash', l.id, 'files', l.path)
+    if (l.type === 'file') { fs.mkdirSync(path.dirname(l.path), { recursive: true }); fs.writeFileSync(l.path, fs.readFileSync(src)) }
+    else fs.cpSync(src, l.path, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true, force: true })
+  }
   for (const f of fromTrash) {
     const src = path.join(BASE, 'trash', f.id, 'files', f.path)
     // a folder copy with --only inside it: take just the paths asked for
@@ -905,7 +944,7 @@ function cmdDiff(args) {
   const target = pickTarget(st, log, current, args)
   console.log(`Since ${bold(target.event)} ${dim(ago(target.time))}: ${short(target.label, 70)}`)
   const diff = changes(st, target.commit, current)
-  const mark = { A: green('+ added   '), M: yellow('~ modified'), D: red('- deleted ') }
+  const mark = { A: green('+ added   '), M: yellow('~ modified'), T: yellow('~ modified'), D: red('- deleted ') }
   for (const d of diff.slice(0, 60)) console.log(`  ${mark[d.status] || d.status} ${d.file}`)
   if (!diff.length) console.log(dim('  no changes'))
   if (args.includes('-p')) {

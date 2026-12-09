@@ -425,3 +425,55 @@ test('list --json gives numbered snapshots, saved deletes and what was asked', (
   assert.equal(d.items[0].existsNow, false)
   assert.ok(j.asked.some((a) => /NOPE_UNSET/.test(a.command)))
 })
+
+function linkSetup() {
+  const t = setup()
+  const dot = path.join(t.tmp, 'dotfiles')
+  fs.mkdirSync(path.join(dot, 'nvim'), { recursive: true })
+  fs.writeFileSync(path.join(dot, 'app.conf'), 'theme=dark\n')
+  fs.writeFileSync(path.join(dot, 'nvim', 'init.vim'), 'set nu\n')
+  fs.symlinkSync(path.join(dot, 'app.conf'), path.join(t.proj, 'app.conf'))
+  fs.symlinkSync(path.join(dot, 'nvim'), path.join(t.proj, 'nvim'))
+  fs.symlinkSync('a.js', path.join(t.proj, 'src', 'alias.js'))
+  execSync('git add -A && git -c user.name=t -c user.email=t@t commit -qm links', { cwd: t.proj })
+  return { ...t, dot }
+}
+
+test('a file outside the project changed through a symlink comes back with undo, and the link stays', () => {
+  const t = linkSetup()
+  t.hook('prompt', { prompt: 'switch to the light theme' })
+  t.hook('pre', { tool_name: 'Edit', tool_input: { file_path: path.join(t.proj, 'app.conf') } })
+  fs.writeFileSync(path.join(t.proj, 'app.conf'), 'theme=light\n')
+  t.bash(`echo 'set nonu' > nvim/init.vim`)
+  const u = t.run(['undo', '--turn'])
+  assert.equal(u.status, 0, u.stderr)
+  assert.match(u.stdout, /app\.conf → .*outside the project, through a symlink/)
+  assert.equal(fs.readFileSync(path.join(t.dot, 'app.conf'), 'utf8'), 'theme=dark\n')
+  assert.equal(fs.readFileSync(path.join(t.dot, 'nvim', 'init.vim'), 'utf8'), 'set nu\n')
+  assert.ok(fs.lstatSync(path.join(t.proj, 'app.conf')).isSymbolicLink())
+})
+
+test('a change made only through an outside symlink is found by a plain undo, and an earlier undo is not redone', () => {
+  const t = linkSetup()
+  t.hook('prompt', { prompt: 'one' })
+  t.bash('rm src/b.js')
+  assert.equal(t.run(['undo']).status, 0)
+  assert.ok(fs.existsSync(path.join(t.proj, 'src', 'b.js')))
+  t.hook('prompt', { prompt: 'two' })
+  t.hook('pre', { tool_name: 'Write', tool_input: { file_path: path.join(t.proj, 'app.conf') } })
+  fs.writeFileSync(path.join(t.proj, 'app.conf'), 'theme=pink\n')
+  const u = t.run(['undo'])
+  assert.equal(u.status, 0, u.stderr)
+  assert.equal(fs.readFileSync(path.join(t.dot, 'app.conf'), 'utf8'), 'theme=dark\n')
+  assert.ok(fs.existsSync(path.join(t.proj, 'src', 'b.js')), 'the first undo must not be reverted')
+})
+
+test('sed -i turning a symlink in the project into a file is undone, shown as reverted', () => {
+  const t = linkSetup()
+  t.hook('prompt', { prompt: 'rename' })
+  t.bash('sed -i s/a/z/ src/alias.js')
+  assert.ok(!fs.lstatSync(path.join(t.proj, 'src', 'alias.js')).isSymbolicLink())
+  const u = t.run(['undo'])
+  assert.match(u.stdout, /~ reverted src\/alias\.js/)
+  assert.equal(fs.readlinkSync(path.join(t.proj, 'src', 'alias.js')), 'a.js')
+})

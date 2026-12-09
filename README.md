@@ -87,6 +87,10 @@ The CLI is free and stays free. If you want your agent to drive it from the chat
 | SQLite (`sqlite3 app.db "DROP TABLE …"`) | ❌ | ✅ the file is copied first |
 | MySQL, `docker volume rm`, `docker compose down -v`, `rails db:drop` | ❌ | ⚠️ you are asked first |
 | `rm -rf node_modules`, `.venv`, `.next` | ❌ | not copied (a package manager recreates them), never asked |
+| Edits made by a subagent | ⚠️ only files the main agent had already edited ([per docs](https://code.claude.com/docs/en/checkpointing)) | ✅ the subagent's tools go through the same hooks (tested with a Task subagent in Claude Code 2.1.337) |
+| A file behind a symlink that points outside the project (dotfile managers) | ❌ skipped (per docs) | ✅ the real file is copied before the write; `undo` writes it back and the link stays |
+| A symlink in the project replaced by a file (`sed -i` does this) | ❌ skipped (per docs) | ✅ the link comes back |
+| A hard-linked file | ❌ skipped (per docs) | ⚠️ the project's copy comes back as a separate file; other links to it keep the change (`node_modules`, where pnpm hard-links, is never saved anyway) |
 
 ## Databases
 
