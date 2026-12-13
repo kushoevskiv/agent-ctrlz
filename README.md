@@ -39,6 +39,8 @@ Apply this undo? [y/N] y
 Done.
 ```
 
+Longer write-up: [Claude Code's /rewind doesn't track Bash. Here's what that misses.](https://dev.to/kushoevskiv/claude-codes-rewind-doesnt-track-bash-heres-what-that-misses-3898)
+
 ## Install
 
 **As a Claude Code plugin**, from inside Claude Code:
